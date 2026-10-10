@@ -23,7 +23,7 @@ Live view that recovers by itself, a Quality Switch for 4K cameras, calmer handl
 
 ### Known issues
 
-- **The Microseven needs one power cycle** before its live view can be tested.
+- **Live view is untested on an unlocked Microseven camera.**
 - **Other programs on the Pi can read camera video** through go2rtc's local RTSP server.
 - **One Amcrest camera can get two cards** (under investigation).
 
@@ -44,7 +44,7 @@ A release candidate that stops AnyCam's own start-up checks from upsetting fragi
 
 ### Known issues
 
-- **The Microseven needs one power cycle** to leave its stuck state before the ffmpeg copy can be tested.
+- **The ffmpeg copy is untested on an unlocked Microseven camera.**
 - **Other programs on the Pi can read camera video** through go2rtc's local RTSP server.
 - **One Amcrest camera can get two cards** (under investigation).
 
