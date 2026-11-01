@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlparse, urlsplit
 
 import anycam_gate                                            # 3.8.1 (C26)
+import anycam_net                                             # 4.2.0 (B92, B93)
 from anycam_probe import _validate_rtsp_urls_single_socket   # 3.7.4 (B6)
 
 log = logging.getLogger("anycam")
@@ -78,6 +79,8 @@ RELAY_RETRY_S          = (60.0, 120.0, 240.0, 600.0)
 _RELAY_DIRECT: dict[str, dict] = {}     # camera_id -> {"round": n, "next": monotonic time}
 GO2RTC_PLAYER_JS       = Path("/www/video-rtc.js")
 GO2RTC_READY_TIMEOUT_S = 10.0
+# 4.2.0 (B93): how often the add-on's addresses are checked for a change.
+GO2RTC_ADDR_CHECK_S    = 60.0
 _GO2RTC_PROC: asyncio.subprocess.Process | None = None
 _GO2RTC_READY = False
 # Streams registered in the CURRENT go2rtc process, name -> source URL.
@@ -88,7 +91,22 @@ _GO2RTC_STREAM_CAM: dict[str, str] = {}   # stream name -> camera_id
 _GO2RTC_PLAYER_BYTES: bytes | None = None
 
 
-def _go2rtc_config() -> str:
+def _go2rtc_webrtc_conf(ips: list[str] | None) -> dict:
+    """go2rtc's webrtc section (4.2.0, B92 and B93).
+
+    No STUN server: go2rtc's default asks public servers (Cloudflare,
+    Google) for the Pi's public address and offers it, and the video then
+    went over the internet (B92). The viewer gets only the Pi's own private
+    addresses. go2rtc hides 172.16.0.0/12 as Docker; an address list
+    replaces that rule (B93). With no list, go2rtc picks the addresses.
+    """
+    conf: dict = {"listen": f":{GO2RTC_WEBRTC_PORT}", "ice_servers": []}
+    if ips:
+        conf["filters"] = {"ips": list(ips)}
+    return conf
+
+
+def _go2rtc_config(ips: list[str] | None = None) -> str:
     """Return go2rtc's config as inline JSON. JSON is valid YAML.
 
     The leading "{" makes go2rtc parse this as raw config, not a file path,
@@ -113,7 +131,7 @@ def _go2rtc_config() -> str:
                    "local_auth": True},
         "rtsp":   {"listen": f"{GO2RTC_API_HOST}:{GO2RTC_RTSP_PORT}",
                    "username": GO2RTC_RTSP_USER, "password": _GO2RTC_RTSP_PASS},
-        "webrtc": {"listen": f":{GO2RTC_WEBRTC_PORT}"},
+        "webrtc": _go2rtc_webrtc_conf(ips),
         # warn keeps routine per-request lines out of the addon log. Source
         # URLs can still appear in a warning; _go2rtc_log_pump strips creds.
         "log":    {"level": "warn"},
@@ -177,6 +195,31 @@ async def _go2rtc_terminate(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
+async def _go2rtc_addr_watch(proc: asyncio.subprocess.Process, ips: list[str]) -> None:
+    """Restart go2rtc when the add-on's private addresses change (4.2.0, B93).
+
+    go2rtc reads its address list only at start. A network that comes up
+    after the add-on (a VPN, a second interface) gives a new address. A
+    change must show at two checks in a row, so a short drop does not
+    restart go2rtc. An empty read (the ip command failed) is ignored.
+    """
+    loop = asyncio.get_running_loop()
+    seen: set[str] | None = None
+    while proc.returncode is None:
+        await asyncio.sleep(GO2RTC_ADDR_CHECK_S)
+        now = await loop.run_in_executor(_THREAD_POOL, anycam_net.own_private_addresses, 0.0)
+        if not now or set(now) == set(ips):
+            seen = None
+            continue
+        if seen != set(now):
+            seen = set(now)
+            continue
+        log.warning(f"go2rtc: the add-on's addresses changed ({', '.join(ips) or 'none'} -> "
+                    f"{', '.join(now)}) — restarting go2rtc")
+        await _go2rtc_terminate(proc)
+        return
+
+
 async def _go2rtc_supervisor() -> None:
     """Run go2rtc for the life of the addon and restart it when it exits.
 
@@ -194,9 +237,16 @@ async def _go2rtc_supervisor() -> None:
     while True:
         _GO2RTC_STREAMS.clear()
         _GO2RTC_STREAM_CAM.clear()
+        # 4.2.0 (B93): the addresses go2rtc offers for WebRTC, read before each start.
+        ips = await asyncio.get_running_loop().run_in_executor(
+            _THREAD_POOL, anycam_net.own_private_addresses, 0.0)
+        if ips:
+            log.info(f"go2rtc: WebRTC offers {', '.join(ips)}")
+        else:
+            log.warning("go2rtc: no private address found — go2rtc picks the WebRTC addresses")
         try:
             proc = await asyncio.create_subprocess_exec(
-                str(GO2RTC_BIN), "-config", _go2rtc_config(),
+                str(GO2RTC_BIN), "-config", _go2rtc_config(ips),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -209,6 +259,7 @@ async def _go2rtc_supervisor() -> None:
         started = time.monotonic()
         pump = asyncio.create_task(_go2rtc_log_pump(proc))
         prewarm: asyncio.Task | None = None
+        watch = asyncio.create_task(_go2rtc_addr_watch(proc, ips))   # 4.2.0 (B93)
         rc: int | None = None
         try:
             if await _go2rtc_wait_ready(proc):
@@ -234,7 +285,8 @@ async def _go2rtc_supervisor() -> None:
             _PRELOADS.clear()                           # go2rtc's preloads die with it
             _PRELOAD_SEEN.clear()
             pump.cancel()
-            tasks = [pump] + ([prewarm] if prewarm else [])
+            watch.cancel()
+            tasks = [pump, watch] + ([prewarm] if prewarm else [])
             if prewarm:
                 prewarm.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -908,6 +960,7 @@ async def _rtsp_stuck_recheck(camera_id: str) -> None:
 LIVE_FAIL_WHERE = ("card", "enhanced view", "enhanced view retry")   # 3.7.3 (B45): the retry
 SMART_CODEC_HINT = ("if this camera uses H.264+, H.265+ or Smart Codec, turn it off, or set "
                     "its I-frame interval equal to its frame rate")
+NETWORK_HINT = "the network between the viewer and the add-on is slow or losing data"   # 4.2.0 (B83)
 
 
 def _live_fail_line(camera_id: str, where: str, reason: str) -> str:
@@ -918,7 +971,14 @@ def _live_fail_line(camera_id: str, where: str, reason: str) -> str:
     then = "uses still pictures" if where == "card" else "uses the classic view"
     line = f"LIVE [{camera_id}]: {where} {then}: {reason}"
     if reason.startswith("no video within"):
-        line += f" ({SMART_CODEC_HINT})"
+        # 4.2.0 (B83): the page names the cause; the hint matches it
+        if reason.endswith("no picture)"):
+            hint = SMART_CODEC_HINT
+        elif reason.endswith("packets lost)"):
+            hint = NETWORK_HINT
+        else:
+            hint = f"{NETWORK_HINT}; or {SMART_CODEC_HINT}"
+        line += f" ({hint})"
     return line
 
 

@@ -1351,6 +1351,34 @@ function _videoHasFrame(v) {
 }
 const SMART_CODEC_HELP = 'If this camera uses H.264+, H.265+ or Smart Codec, turn it off, '
                        + 'or set its I-frame interval equal to its frame rate.';
+// 4.2.0 (B83): why no video came, so the advice names the right place. The
+// codec advice only when video arrived without heavy loss. Before, a network
+// that lost a quarter of its packets was blamed on the camera (2026-10-24).
+const NETWORK_HELP = 'The network between this device and the add-on is slow or losing data.';
+const NO_VIDEO_HELP = 'Either the network between this device and the add-on is slow or losing data, '
+                    + 'or the camera sends full pictures too rarely. ' + SMART_CODEC_HELP;
+async function _noVideoCause(el) {
+  let rtp = null;
+  try {
+    if (el && el.pc && typeof el.pc.getStats === 'function')
+      (await el.pc.getStats()).forEach(r => {
+        if (r.type === 'inbound-rtp' && (r.kind || r.mediaType) === 'video') rtp = r;
+      });
+  } catch (e) {}
+  if (rtp && (rtp.packetsReceived || 0) > 0) {
+    const got = rtp.packetsReceived, lost = Math.max(0, rtp.packetsLost || 0);
+    const share = lost / (got + lost);
+    return share >= LIVE_AUTO_LOSS ? Math.round(share * 100) + '% of packets lost'
+                                   : 'video arrived, no picture';
+  }
+  try { if (el && el.video && el.video.buffered.length) return 'video arrived, no picture'; } catch (e) {}
+  return 'no video arrived';
+}
+function _noVideoHelp(reason) {
+  if (/no picture\)$/.test(reason)) return SMART_CODEC_HELP;
+  if (/packets lost\)$/.test(reason)) return NETWORK_HELP;
+  return NO_VIDEO_HELP;
+}
 
 // 3.7.5-rc1.0 (B47, general): the browser could not read the camera's
 // stream description (Chrome: "Invalid video decoder config", "Unrecognized
@@ -1479,7 +1507,9 @@ function _liveModeRestart() {
   Object.keys(_cardLive).forEach(camId => {
     const st = _cardLive[camId];
     if (!st || st.kind === 'mjpeg') return;
-    _cardLiveFail(camId, st, 'live mode changed', false);
+    // 4.2.0 (B89): not the failure path. That path reported a failure and
+    // started still pictures, and the Pi then opened a camera directly.
+    _cardLiveTeardown(camId, st);
     delete _cardLiveOff[camId];
     stopSnap(camId);
     if (!_focusCamId) cardLiveAttach(camId);
@@ -1544,6 +1574,12 @@ function _go2rtcLoadPlayer() {
   _go2rtcPlayer = import(BASE + '/go2rtc/video-rtc.js').then(mod => {
     if (!customElements.get('anycam-video')) {
       class AnyCamVideo extends mod.VideoRTC {
+        constructor() {
+          super();
+          // 4.2.0 (B92): no STUN server. The player's default asks public
+          // servers (Cloudflare, Google), and the video then went over the internet.
+          this.pcConfig = Object.assign({}, this.pcConfig, {iceServers: []});
+        }
         oninit() {
           super.oninit();
           // Surveillance view: no scrub bar, and muted so autoplay is never blocked.
@@ -1665,6 +1701,10 @@ function _go2rtcLoadPlayer() {
           const t0 = Date.now();
           this._playTid = setTimeout(() => {
             if (!this.isConnected) return;
+            // 4.2.0 (B90): a player whose connection has closed (card off screen,
+            // Enhanced View open) has nothing to report. Before, it showed as
+            // "MSE, 0x0, decoded 0" although its WebRTC had played.
+            if (this.pcState === WebSocket.CLOSED && this.wsState === WebSocket.CLOSED) return;
             const send = st => this._emit('play-diag', _playbackSummary(st, this.video, Date.now() - t0));
             if (this.pc && this.pcState === WebSocket.OPEN && typeof this.pc.getStats === 'function') {
               this.pc.getStats().then(send).catch(() => send(null));
@@ -1812,7 +1852,9 @@ function _go2rtcMount(camId, cam, info, session, rtcOnly) {
     // A hidden tab pauses VideoRTC by design; do not blame the stream for it.
     if (document.hidden) { _go2rtcWatchdog = setTimeout(watchdog, GO2RTC_FIRST_FRAME_MS); return; }
     if (_go2rtcRetryWebRTC(session)) return;
-    _go2rtcFail(session, 'no video within ' + (GO2RTC_FIRST_FRAME_MS / 1000) + ' s', false);
+    // 4.2.0 (B83): the cause goes into the reason, for the advice and the add-on log
+    _noVideoCause(el).then(cause => _go2rtcFail(
+      session, 'no video within ' + (GO2RTC_FIRST_FRAME_MS / 1000) + ' s (' + cause + ')', false));
   };
   _go2rtcWatchdog = setTimeout(watchdog, GO2RTC_FIRST_FRAME_MS);
   clearInterval(_go2rtcStatsTid);
@@ -2016,7 +2058,7 @@ function _go2rtcFail(session, reason, remember) {
   // 3.0.1 (C10): readable text, and the fix when the browser cannot play H.265
   const readable = _readableLiveError(reason);
   const help = readable === 'this browser cannot play H.265 video' ? ' ' + _h265Help()
-             : /^no video within/.test(readable) ? ' ' + SMART_CODEC_HELP : '';
+             : /^no video within/.test(readable) ? ' ' + _noVideoHelp(readable) : '';
   _go2rtcToClassic(g.camId, g.cam,
                    'Live view unavailable (' + readable + ') — using the classic view.' + help, true);
 }
@@ -2299,8 +2341,13 @@ function _cardLiveCheck() {
     if (_videoHasFrame(v)) { _cardLivePlayed(camId, st); return; }
     if (st.tried === undefined || !_cardLiveTrying(st)) return;
     st.tried += 1000;
-    if (st.tried >= GO2RTC_FIRST_FRAME_MS)
-      _cardLiveFail(camId, st, 'no video within ' + (GO2RTC_FIRST_FRAME_MS / 1000) + ' s', false);
+    if (st.tried >= GO2RTC_FIRST_FRAME_MS && !st.failing) {
+      st.failing = true;          // 4.2.0 (B83): the cause is read first
+      _noVideoCause(st.el).then(cause => {
+        if (!st.played) _cardLiveFail(camId, st, 'no video within '
+                                      + (GO2RTC_FIRST_FRAME_MS / 1000) + ' s (' + cause + ')', false);
+      });
+    }
   });
 }
 
@@ -2346,10 +2393,8 @@ function _cardLiveEvent(camId, st, kind, value) {
 
 // Switch one card to snapshots. remember: the failure repeats on every try
 // (codec, no suitable stream), so do not retry during this page load.
-function _cardLiveFail(camId, st, reason, remember) {
-  if (_cardLive[camId] !== st) return;
-  console.info('[AnyCam] card ' + camId + ' uses snapshots: ' + reason);
-  if (!/^card (removed|is gone)$/.test(reason)) _liveFailReport(camId, 'card', reason);
+// 4.2.0 (B89): stop a card's player only: no failure report, no still pictures.
+function _cardLiveTeardown(camId, st) {
   if (st.kind === 'mjpeg') _cardMjpegClose(st);
   if (st.el) {
     st.el.onanycam = null;
@@ -2358,6 +2403,12 @@ function _cardLiveFail(camId, st, reason, remember) {
     st.el.remove();
   }
   delete _cardLive[camId];
+}
+function _cardLiveFail(camId, st, reason, remember) {
+  if (_cardLive[camId] !== st) return;
+  console.info('[AnyCam] card ' + camId + ' uses snapshots: ' + reason);
+  if (!/^card (removed|is gone)$/.test(reason)) _liveFailReport(camId, 'card', reason);
+  _cardLiveTeardown(camId, st);
   _cardLiveOff[camId] = {reason, retryAt: remember ? 0 : Date.now() + CARD_LIVE_RETRY_MS};
   const img = document.querySelector('[data-snap="' + CSS.escape(camId) + '"]');
   // 3.2.0 (C6): a WebRTC or WS-RTSP camera has no still pictures to fall back to
@@ -4059,18 +4110,34 @@ function cardHTML(cam) {
     + '</div>';
 }
 /* ── HLS init ──────────────────────────────────────────────────────────────── */
+// 4.2.0 (B92): hls.js comes from the add-on, and only when a camera uses HLS.
+// Before, every page load fetched it from a public download site.
+let _hlsLib = null;
+function _loadHls() {
+  if (_hlsLib) return _hlsLib;
+  _hlsLib = new Promise(resolve => {
+    const s = document.createElement('script');
+    s.src = BASE + '/static/hls.min.js';
+    s.onload  = () => resolve(window.Hls || null);
+    s.onerror = () => { _hlsLib = null; resolve(null); };
+    document.head.appendChild(s);
+  });
+  return _hlsLib;
+}
 function initHls(video) {
   video._hls = true;
   const src = video.dataset.hls;
   if (!src) return;
-  if (Hls.isSupported()) {
-    const h = new Hls();
-    h.loadSource(src);
-    h.attachMedia(video);
-    h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) video.style.display = 'none'; });
-  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-    video.src = src;
-  }
+  _loadHls().then(Hls => {
+    if (Hls && Hls.isSupported()) {
+      const h = new Hls();
+      h.loadSource(src);
+      h.attachMedia(video);
+      h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) video.style.display = 'none'; });
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = src;
+    }
+  });
 }
 
 /* ── Credentials ───────────────────────────────────────────────────────────── */

@@ -641,11 +641,15 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
         # and -analyzeduration 0 can make ffmpeg give up before it identifies
         # the codec, and -reorder_queue_size 1 drops the RTSP jitter buffer to
         # a single packet, which trades artifacts for latency on a lossy path.
+        # 4.2.0 (B82): not the probe flags when ffmpeg reads go2rtc's copy. That
+        # copy may not start on a full picture, and after 32 bytes ffmpeg found
+        # no codec ("could not find codec parameters"), 3 times, then opened the
+        # camera directly. The copy is on the Pi, so the normal probe is quick.
         lowlat_args = ["-flags", "low_delay"]
         if CFG_LOW_LATENCY:
-            lowlat_args += ["-probesize", "32",
-                            "-analyzeduration", "0",
-                            "-reorder_queue_size", "1"]
+            if not _go2rtc_relayed(ffmpeg_url):
+                lowlat_args += ["-probesize", "32", "-analyzeduration", "0"]
+            lowlat_args += ["-reorder_queue_size", "1"]
 
         return await asyncio.create_subprocess_exec(
             "ffmpeg", "-nostdin", "-loglevel", "warning",
