@@ -1,3 +1,27 @@
+## 4.2.0
+
+AnyCam asks no outside server while it runs: live video uses only the routes your network gives.
+
+### Changes & improvements
+
+- **No STUN servers.** go2rtc and the page's player no longer ask public servers (Cloudflare, Google) for your network's public address. Before, live video could go over the internet, outside your private network.
+- **The add-on offers its own addresses.** go2rtc offers the add-on's private addresses, also those from 172.16.0.0 to 172.31.255.255, which go2rtc hid as Docker addresses. A new address, such as a VPN that starts later, restarts go2rtc within 2 minutes.
+- **hls.js comes with the add-on.** The page loads it from the add-on, and only when a camera uses HLS. Before, every page load fetched it from a public site.
+- **Clearer advice when live view gets no video.** The message names the cause: a network that loses data, a camera that sends full pictures too rarely, or both.
+
+### Bugs fixed
+
+- **A live mode change opened the Microseven directly.** Changing Live now restarts the players without reporting a failure or starting still pictures.
+- **The classic view could not read go2rtc's copy with Low Latency Probe on.** ffmpeg now uses the normal probe for that copy.
+- **A stopped card reported "MSE, 0x0, decoded 0".** A card whose connection has closed sends no playback report.
+- **With no default route, the add-on found no address of its own.** It now reads it from its network interfaces.
+
+### Known issues
+
+- **A viewer with no private route to the add-on gets no WebRTC.** Live view then plays over MSE through the page.
+- **The list of network-card makers still downloads once a month** from the IEEE. With no internet, the built-in list is used.
+- **Insects in the infrared still record** on both engines; lower the camera's night sensitivity.
+
 ## 4.1.2
 
 Live view steadies itself over a slow or lossy connection, and a camera that is recording shows a red border on its card.

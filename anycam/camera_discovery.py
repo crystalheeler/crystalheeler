@@ -222,7 +222,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.1.2"  # must match config.yaml
+CURRENT_VERSION = "4.2.0"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -1525,6 +1525,29 @@ async def _store_defaults_once() -> None:
              "(one time; a later change in Home Assistant holds)")
 
 
+# 4.2.0 (B92): page libraries served by the add-on itself, never from the internet.
+# Only the names here are served.
+STATIC_FILES: dict[str, Path] = {"hls.min.js": Path("/www/hls.min.js")}
+_STATIC_BYTES: dict[str, bytes] = {}
+
+
+async def handle_static(request: web.Request) -> web.Response:
+    """GET /static/{name} — a page library shipped in the add-on (4.2.0, B92)."""
+    name = request.match_info.get("name", "")
+    path = STATIC_FILES.get(name)
+    if path is None:
+        return web.Response(status=404, text="not found")
+    if name not in _STATIC_BYTES:
+        # Read in the thread pool (best practices §1.4), then serve from memory.
+        loop = asyncio.get_running_loop()
+        try:
+            _STATIC_BYTES[name] = await loop.run_in_executor(_THREAD_POOL, path.read_bytes)
+        except OSError:
+            return web.Response(status=404, text="not installed")
+    return web.Response(body=_STATIC_BYTES[name], content_type="text/javascript",
+                        headers={"Cache-Control": "max-age=86400"})
+
+
 async def api_self(request: web.Request) -> web.Response:
     """GET /api/self — this add-on's Home Assistant ID, for the log link (B26).
 
@@ -1599,6 +1622,7 @@ def make_app() -> web.Application:
     app.router.add_post(  "/api/cameras/{camera_id}/quality_switch", api_quality_switch)
     app.router.add_get(   "/go2rtc/ws",                           handle_go2rtc_ws)
     app.router.add_get(   "/go2rtc/video-rtc.js",                 handle_go2rtc_player_js)
+    app.router.add_get(   "/static/{name}",                       handle_static)   # 4.2.0 (B92)
     app.router.add_post(  "/api/log_level",                        api_set_log_level)
     app.router.add_get(   "/api/logs",                            api_logs)
     app.router.add_get(   "/api/self",                            api_self)

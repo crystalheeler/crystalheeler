@@ -245,9 +245,16 @@ CONTRACTS = {
                               # 3.3.0 (C4): the RTSP server on 127.0.0.1, with a password
                               '"rtsp":   {"listen": f"{GO2RTC_API_HOST}:{GO2RTC_RTSP_PORT}"',
                               '"username": GO2RTC_RTSP_USER, "password": _GO2RTC_RTSP_PASS',
-                              "GO2RTC_API_HOST"],
+                              "GO2RTC_API_HOST",
+                              # 3.8.2 (B65); merged here in 4.2.0 (B94): a second
+                              # "_go2rtc_config" key had replaced this whole list.
+                              '"ffmpeg": {"bin": GO2RTC_FFMPEG_BIN}',
+                              '"webrtc": _go2rtc_webrtc_conf(ips)'],
+    # 4.2.0 (B92, B93): no STUN server; WebRTC offers only the add-on's private addresses.
+    "_go2rtc_webrtc_conf":   ['"ice_servers": []', '{"ips": list(ips)}'],
     # Inline config: a file path would let go2rtc write camera passwords to disk.
-    "_go2rtc_supervisor":    ['"-config", _go2rtc_config()'],
+    "_go2rtc_supervisor":    ['"-config", _go2rtc_config(ips)',
+                              "anycam_net.own_private_addresses", "_go2rtc_addr_watch(proc, ips)"],
     # Proxy forwards /api/ws only, only for names AnyCam registered.
     "handle_go2rtc_ws":      ["name in _GO2RTC_STREAMS", "/api/ws?src="],
     # 3.8.1 (C26): the brand cooldown before go2rtc dials a rate-limited
@@ -258,7 +265,6 @@ CONTRACTS = {
     # sources), with the camera's cooldown recorded for the gate; go2rtc's ffmpeg
     # program is the gate, which takes the turn before it becomes ffmpeg.
     "_go2rtc_camera_src":    ["_go2rtc_gated(camera)", "_go2rtc_gate_record", "ffmpeg:"],
-    "_go2rtc_config":        ['"ffmpeg": {"bin": GO2RTC_FFMPEG_BIN}'],
     "gate_main":             ["ffmpeg_input_host", "reserve(host, cooldown, MAX_WAIT_S)",
                               "if wait is None", "time.sleep", "os.execvp"],
     # 3.8.3 (C27): every save also writes a copy; a copy with no settings, or
@@ -382,6 +388,15 @@ for node in ast.walk(tree):
 for name in sorted(set(CONTRACTS) - found_contracts):
     fail(f"{name}() is under contract but was not found")
     all_ok = False
+# 4.2.0 (B94): a function named twice in CONTRACTS keeps only its last list,
+# silently. The go2rtc security pins were lost that way from 3.8.2 to 4.1.2.
+_self_src = pathlib.Path(__file__).read_text(encoding="utf-8")
+for _node in ast.walk(ast.parse(_self_src)):
+    if isinstance(_node, ast.Assign) and any(getattr(t, "id", "") == "CONTRACTS" for t in _node.targets):
+        _keys = [k.value for k in _node.value.keys if isinstance(k, ast.Constant)]
+        for _dup in sorted({k for k in _keys if _keys.count(k) > 1}):
+            fail(f"CONTRACTS names {_dup}() more than once — only the last list is checked")
+            all_ok = False
 if all_ok:
     ok(f"All {len(CONTRACTS)} function contracts satisfied")
 
@@ -649,6 +664,44 @@ for _sel, _bodies in sorted(_r10.items()):
 
 if audit_ok:
     ok("No best-practice violations found")
+
+# 4.2.0 (B92): the add-on asks no outside server while it runs. CrystalHeeler,
+# 2026-10-30: AnyCam must work with no internet; go2rtc's default STUN servers
+# had sent the live video over the internet. Allowed: the Supervisor, the
+# machine itself, XML namespace names (never fetched), and the IEEE OUI list
+# (accepted: a built-in list covers it with no internet).
+_OUTSIDE_OK = {"supervisor", "localhost", "127.0.0.1", "www.w3.org", "www.onvif.org",
+               "docs.oasis-open.org", "schemas.xmlsoap.org", "standards-oui.ieee.org"}
+_outside_ok = True
+import ipaddress as _ipa
+for _m in MODULES + ["run.sh", "config.yaml"]:
+    _txt = (ROOT / _m).read_text(encoding="utf-8")
+    for _mt in re.finditer(r"\b(?:https?|wss?)://([A-Za-z0-9.-]+)", _txt):
+        _h = _mt.group(1).lower()
+        # A host name with a dot and letters ("http://..." in a comment is no host;
+        # an IP address is checked below).
+        _named = re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", _h) and re.search(r"[a-z]", _h)
+        if _named and _h not in _OUTSIDE_OK:
+            fail(f"B92 outside address {_mt.group(0)} in {_m}")
+            _outside_ok = False
+    for _mt in re.finditer(r"\b(?:stuns?|turns?):[A-Za-z0-9.-]+\.[A-Za-z]{2,}", _txt):
+        fail(f"B92 STUN/TURN server {_mt.group(0)} in {_m}")
+        _outside_ok = False
+    for _mt in re.finditer(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])", _txt):
+        try:
+            _ip = _ipa.ip_address(_mt.group(1))
+        except ValueError:
+            continue
+        if _ip.is_global and not _ip.is_multicast:
+            fail(f"B92 public IP address {_ip} in {_m}")
+            _outside_ok = False
+# The vendored player (www/video-rtc.js) keeps go2rtc's 2 STUN servers; the
+# page's player class must replace them with none.
+if "{iceServers: []}" not in (ROOT / "page_script.py").read_text(encoding="utf-8"):
+    fail("B92: page_script.py no longer clears the player's STUN servers (iceServers: [])")
+    _outside_ok = False
+if _outside_ok:
+    ok("B92: no outside server, STUN server or public address in the add-on")
 
 # ── 4. Version consistency ────────────────────────────────────────────────────
 print("\n[4/8] Version consistency")

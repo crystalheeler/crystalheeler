@@ -20,6 +20,7 @@ import uuid
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 
+import anycam_net                                   # 4.2.0 (B92)
 from anycam_host import H
 from camera_db import CAMERA_DB       # 3.5.0 (D2): the scan's port list
 from anycam_brand import (
@@ -160,14 +161,13 @@ def classify_device(nmap_info: dict) -> tuple[str, str]:
 
 
 def get_local_ip() -> str | None:
-    """Return this machine's primary LAN IP."""
-    try:
-        # Connect a UDP socket to find the default route interface IP
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
-    except Exception:
-        return None
+    """Return this machine's primary LAN IP.
+
+    4.2.0 (B92): the default route's address (TEST-NET-1, nothing sent), else
+    the first private address of the interfaces. Before, a public DNS address
+    was used, and a network with no default route gave nothing.
+    """
+    return _own_ipv4() or anycam_net.first_private_ipv4()
 
 
 def discover_live_hosts(subnet: str) -> set[str]:
