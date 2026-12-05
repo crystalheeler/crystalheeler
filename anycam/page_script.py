@@ -583,11 +583,25 @@ function renderStorage(d) {
   const pct  = disk.pct_used || 0;
   const lbl  = document.getElementById('disk-label');
   const fill = document.getElementById('disk-bar-fill');
-  if (lbl)  lbl.textContent = pct + '% used — ' + (disk.free_gb || 0) + ' GB free of ' + (disk.total_gb || 0) + ' GB';
+  // C37: the warning and full limits, and a stop, on the bar's label
+  const warn = disk.warn_pct || 0, full = disk.full_pct || 0;
+  let limits = '';
+  if (full) {
+    limits = ' · warning at ' + warn + '%, ' + (disk.full_action === 'stop' ? 'stop' : 'overwrite')
+           + ' at ' + full + '%';
+  }
+  if (disk.recording_stopped) limits += ' · RECORDING STOPPED: the disk is full';
+  if (lbl) {
+    lbl.textContent = pct + '% used — ' + (disk.free_gb || 0) + ' GB free of '
+                    + (disk.total_gb || 0) + ' GB' + limits;
+    lbl.style.color = disk.recording_stopped ? 'var(--red)' : '';
+  }
   if (fill) {
     fill.style.width      = Math.min(pct, 100) + '%';
-    fill.style.background = pct > 90 ? 'var(--red)' : pct > 70 ? 'var(--orange)' : 'var(--primary)';
+    const hot = full || 90, warm = warn || 70;
+    fill.style.background = pct >= hot ? 'var(--red)' : pct >= warm ? 'var(--orange)' : 'var(--primary)';
   }
+  loadDiag();
   _storHistory = [null]; _storHistIdx = 0; _storCurrent = null;
   _renderBreadcrumb();
   _renderStorageView();
@@ -1046,6 +1060,52 @@ const RS_SEND_MAX = 20;            // copies sent from this device, newest first
 const RS_SEND_CHARS = 900000;      // under the add-on's 1 MB request limit
 let _rsFound = null;               // the last list, {cameras: [...]}
 let _rsSource = null;              // the request body that found it
+
+// B96: AnyCam's own log, up to 7 days, as one file
+function downloadLog() {
+  const a = document.createElement('a');
+  a.href = BASE + '/api/logfile';
+  a.download = '';
+  a.click();
+}
+
+// B96: the Diagnostics switch: DEBUG lines for 24 h, without a restart
+let _diag = null;
+function _diagRender() {
+  const b = document.getElementById('diag-btn');
+  if (!b || !_diag) return;
+  if (_diag.config_on) {
+    b.textContent = '\u{1F527} Diagnostics: on (Configuration tab)';
+    b.disabled = true;
+    b.title = "Log Debug is on in the add-on's Configuration tab";
+    return;
+  }
+  b.disabled = false;
+  if (_diag.until) {
+    const t = new Date(_diag.until * 1000);
+    b.textContent = '\u{1F527} Diagnostics: on until '
+                  + t.toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'});
+    b.title = 'Click to turn the detailed DEBUG lines off now';
+  } else {
+    b.textContent = '\u{1F527} Diagnostics: off';
+    b.title = 'Click to log detailed DEBUG lines for ' + (_diag.hours || 24) + ' hours';
+  }
+}
+async function loadDiag() {
+  try {
+    _diag = await (await fetch(BASE + '/api/diagnostics')).json();
+  } catch (e) { return; }
+  _diagRender();
+}
+async function toggleDiag() {
+  if (!_diag || _diag.config_on) return;
+  try {
+    const r = await fetch(BASE + '/api/diagnostics', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on: !_diag.until})});
+    _diag = await r.json();
+  } catch (e) { return; }
+  _diagRender();
+}
 
 function downloadMotionCopy() {
   const a = document.createElement('a');

@@ -102,13 +102,35 @@ configuration:
       Default OFF. When OFF, the Storage tab shows only the recordings
       folder. When ON, it can browse the whole file system the add-on can
       see. Turn it on only when you need to find files elsewhere.
+  storage_warning_pct:
+    name: Storage Warning (% full)
+    description: >-
+      Default 50. When the disk that holds the recordings is this full,
+      AnyCam shows a notification in Home Assistant. The notification goes
+      away when the use falls 5 points below this limit. Keep it below the
+      Storage Full limit.
+  storage_full_pct:
+    name: Storage Full (% full)
+    description: >-
+      Default 75. At this use of the disk that holds the recordings, AnyCam
+      does what Storage Full Action says. The percentage is of the whole
+      disk, which on Home Assistant OS also holds Home Assistant and its
+      backups.
+  storage_full_action:
+    name: Storage Full Action
+    description: >-
+      Default overwrite. Overwrite deletes the oldest recordings until the
+      disk is 5 points below the Storage Full limit; it never deletes the
+      settings copies or a recording that waits for Remote Storage. Stop
+      makes no new recordings until the use falls below the limit; live
+      view and motion detection go on. Both show a notification.
   log_debug:
     name: Log Debug
     description: >-
-      Most detailed. Shows all probe attempts, ONVIF parse errors, RTSP
-      OPTIONS detail, snap frame counts, redirect detection, and every
-      low-level decision AnyCam makes. Use when actively diagnosing a
-      problem. Produces high log volume — turn off when not needed.
+      Default OFF. Most detailed: every probe attempt, snapshot frame and
+      motion comparison. It fills Home Assistant's log in hours, so turn it
+      on only while you look for a problem. The Diagnostics switch on the
+      Storage tab turns it on for 24 hours without a restart.
   log_info:
     name: Log Info
     description: >-

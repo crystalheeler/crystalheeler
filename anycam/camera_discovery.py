@@ -16,7 +16,9 @@ import hashlib
 import ipaddress
 import json
 import logging
+import logging.handlers            # B96: the log file
 import os
+import queue as queue_mod         # B96: the log file's writer thread
 import random
 import re
 import signal
@@ -110,6 +112,9 @@ from anycam_storage import (
     api_storage_delete, api_storage_download, api_storage_list, api_storage_move,
     api_storage_rename,
 )
+# C37: the storage warning, and Overwrite or Stop at the full limit.
+import anycam_disk
+from anycam_disk import disk_loop, disk_recording_allowed, disk_status
 
 log = logging.getLogger("anycam")
 logging.basicConfig(
@@ -135,11 +140,65 @@ class _LevelFilter(logging.Filter):
         if os.environ.get("LOG_ERROR",   "true").lower()  == "true": self._allowed.add(logging.ERROR)
         self._allowed.add(logging.CRITICAL)  # always pass CRITICAL
 
+    # B96: the page's Diagnostics switch turns DEBUG on until this time
+    # (time.time()), at most 24 h, without the Configuration tab.
+    debug_until: float = 0.0
+
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.levelno in self._allowed
+        if record.levelno in self._allowed:
+            return True
+        return record.levelno == logging.DEBUG and time.time() < self.debug_until
 
 _level_filter = _LevelFilter()
 log.addFilter(_level_filter)
+
+
+class _RepeatFilter(logging.Filter):
+    """B96: a warning that repeats shows once, then once every 30 min with a count.
+
+    CrystalHeeler, 2026-11-03: while the DVR was off, its retries wrote 974
+    lines an hour and pushed everything else out of Home Assistant's
+    10,000-line log export. Two messages are the same when they differ only
+    in numbers (times, counts, ffmpeg's memory addresses); addresses and
+    camera names stay, so each camera keeps its own lines.
+    """
+    WINDOW_S = 1800.0
+    MAX_KEYS = 2000
+    _NUM = re.compile(r"0x[0-9a-fA-F]+|(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._seen: dict[str, list] = {}      # key → [time shown, repeats not shown]
+
+    def reset(self) -> None:
+        self._seen.clear()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.WARNING:
+            return True
+        try:
+            message = record.getMessage()
+        except (TypeError, ValueError):       # bad format arguments: leave as is
+            return True
+        key = self._NUM.sub("#", message)[:400]
+        now = record.created
+        seen = self._seen.get(key)
+        if seen is not None and now - seen[0] < self.WINDOW_S:
+            seen[1] += 1
+            return False
+        if seen is not None and seen[1]:
+            minutes = max(1, round((now - seen[0]) / 60))
+            record.msg, record.args = (f"{message} (also {seen[1]} time(s) in the "
+                                       f"last {minutes} min)"), None
+        self._seen[key] = [now, 0]
+        if len(self._seen) > self.MAX_KEYS:
+            for k in [k for k, v in self._seen.items() if now - v[0] >= self.WINDOW_S]:
+                del self._seen[k]
+        return True
+
+
+_repeat_filter = _RepeatFilter()
+log.addFilter(_repeat_filter)
 
 
 # 3.0.0-rc1.0 (build plan E4): no credentials in any log line. Call sites
@@ -222,7 +281,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.2.0"  # must match config.yaml
+CURRENT_VERSION = "4.3.0"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -277,6 +336,13 @@ CFG_LOG_DEBUG            = os.environ.get("LOG_DEBUG",   "false").lower() == "tr
 CFG_LOG_INFO             = os.environ.get("LOG_INFO",    "true").lower()  == "true"
 CFG_LOG_WARNING          = os.environ.get("LOG_WARNING", "true").lower()  == "true"
 CFG_LOG_ERROR            = os.environ.get("LOG_ERROR",   "true").lower()  == "true"
+# C37 (CrystalHeeler, 2026-12-05): a Home Assistant warning when the disk that
+# holds the recordings passes the warning limit; at the full limit, Overwrite
+# deletes the oldest recordings, Stop makes no new ones. Whole-disk percentages.
+CFG_STORAGE_WARN         = _env_int("STORAGE_WARNING_PCT", 50, 1, 99)
+CFG_STORAGE_FULL         = _env_int("STORAGE_FULL_PCT", 75, 1, 99)
+CFG_STORAGE_ACTION       = ("stop" if os.environ.get("STORAGE_FULL_ACTION", "overwrite").lower() == "stop"
+                            else "overwrite")
 
 MEDIA_DIR = Path(CFG_RECORDINGS)
 
@@ -375,6 +441,139 @@ _buf_handler.addFilter(_credential_filter)      # E4: the page's log panel too
 _buf_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s",
                                              datefmt="%H:%M:%S"))
 logging.getLogger().addHandler(_buf_handler)
+
+
+# ── B96: AnyCam's own log file, kept 7 days ──────────────────────────────────
+# CrystalHeeler, 2026-11-03: Home Assistant's log export stops at 10,000
+# lines, about 5 hours of AnyCam. This file keeps 7 days, one file a day. It
+# is in the add-on's own config folder (config.yaml map: addon_config), which
+# Samba, SSH and the File editor reach as addon_configs/<add-on ID>/logs, and
+# the Storage tab's Download Log button sends it. A QueueListener thread does
+# the writing, so a slow disk never holds up the event loop.
+LOG_DIR = Path(os.environ.get("ANYCAM_LOG_DIR", "/config/logs"))
+LOG_FILE_NAME = "anycam.log"
+LOG_KEEP_DAYS = 7
+LOG_DEBUG_MAX_BYTES = 50_000_000     # past this in one day's file, DEBUG lines stay out of it
+DIAG_HOURS = 24                      # the Diagnostics switch turns itself off after this
+_LOG_LISTENER = None
+
+
+class _DayFile(logging.handlers.TimedRotatingFileHandler):
+    """One file a day; DEBUG lines stop when that day's file is very large."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if (record.levelno <= logging.DEBUG and self.stream is not None
+                and self.stream.tell() > LOG_DEBUG_MAX_BYTES):
+            return
+        super().emit(record)
+
+
+def _start_file_log() -> bool:
+    """Start writing the log file; False when the folder cannot be made."""
+    global _LOG_LISTENER
+    if _LOG_LISTENER is not None:
+        return True
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        day_file = _DayFile(str(LOG_DIR / LOG_FILE_NAME), when="midnight",
+                            backupCount=LOG_KEEP_DAYS, encoding="utf-8")
+    except OSError as ex:
+        log.warning(f"Log file: cannot write in {LOG_DIR} ({ex}); "
+                    f"only Home Assistant's log is kept")
+        return False
+    day_file.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s",
+                                            datefmt="%Y-%m-%d %H:%M:%S"))
+    day_file.addFilter(_credential_filter)
+    queue: "queue_mod.SimpleQueue" = queue_mod.SimpleQueue()
+    logging.getLogger().addHandler(logging.handlers.QueueHandler(queue))
+    _LOG_LISTENER = logging.handlers.QueueListener(queue, day_file)
+    _LOG_LISTENER.start()
+    log.info(f"Log file: {LOG_DIR / LOG_FILE_NAME}, kept {LOG_KEEP_DAYS} days")
+    return True
+
+
+def _log_files() -> list[Path]:
+    """The log files, oldest first: anycam.log.<date> ..., then anycam.log."""
+    try:
+        older = sorted(p for p in LOG_DIR.glob(LOG_FILE_NAME + ".*") if p.is_file())
+    except OSError:
+        return []
+    today = LOG_DIR / LOG_FILE_NAME
+    return older + ([today] if today.is_file() else [])
+
+
+async def api_logfile(request: web.Request) -> web.StreamResponse:
+    """GET /api/logfile — AnyCam's own log, up to 7 days, as one file (B96)."""
+    files = await asyncio.to_thread(_log_files)
+    if not files:
+        return web.json_response({"error": "No log file yet: the add-on's config "
+                                           "folder cannot be written"}, status=404)
+    name = time.strftime("anycam-log-%Y%m%d-%H%M%S.log")
+    resp = web.StreamResponse(headers={
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": f'attachment; filename="{name}"'})
+    await resp.prepare(request)
+    for path in files:
+        try:
+            fh = await asyncio.to_thread(open, path, "rb")
+        except OSError:
+            continue          # rotated away while we read
+        try:
+            while True:
+                chunk = await asyncio.to_thread(fh.read, 256 * 1024)
+                if not chunk:
+                    break
+                await resp.write(chunk)
+        finally:
+            await asyncio.to_thread(fh.close)
+    await resp.write_eof()
+    return resp
+
+
+def _diag_file() -> Path:
+    return DATA_DIR / "diagnostics.json"
+
+
+def _diag_load() -> None:
+    """Keep the Diagnostics switch on across a restart, until its time ends."""
+    try:
+        until = float(json.loads(_diag_file().read_text(encoding="utf-8")).get("until", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+    if until > time.time():
+        _level_filter.debug_until = until
+        log.info(f"Diagnostics: DEBUG lines on until {time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}")
+
+
+def _diag_state() -> dict:
+    until = _level_filter.debug_until if _level_filter.debug_until > time.time() else 0.0
+    return {"config_on": logging.DEBUG in _level_filter._allowed, "until": until,
+            "hours": DIAG_HOURS}
+
+
+async def api_diagnostics(request: web.Request) -> web.Response:
+    """GET/POST /api/diagnostics — the Storage tab's Diagnostics switch (B96).
+
+    POST {"on": true} turns DEBUG lines on for DIAG_HOURS, {"on": false} off.
+    The Configuration tab's log_debug still turns them on for good.
+    """
+    if request.method == "POST":
+        try:
+            on = bool((await request.json()).get("on"))
+        except (ValueError, AttributeError):
+            return web.json_response({"error": "Invalid request"}, status=400)
+        _level_filter.debug_until = time.time() + DIAG_HOURS * 3600 if on else 0.0
+        try:
+            await asyncio.to_thread(_diag_file().write_text,
+                                    json.dumps({"until": _level_filter.debug_until}), "utf-8")
+        except OSError as ex:
+            log.warning(f"Diagnostics: could not save {_diag_file()}: {ex}")
+        if on:
+            log.info(f"Diagnostics: DEBUG lines on for {DIAG_HOURS} h, until "
+                     f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(_level_filter.debug_until))}")
+        else:
+            log.info("Diagnostics: DEBUG lines off")
+    return web.json_response(_diag_state())
 
 # Per-camera snapshot state for the background ffmpeg processes that feed
 # handle_snapshot.  Key = camera_id.
@@ -1625,6 +1824,9 @@ def make_app() -> web.Application:
     app.router.add_get(   "/static/{name}",                       handle_static)   # 4.2.0 (B92)
     app.router.add_post(  "/api/log_level",                        api_set_log_level)
     app.router.add_get(   "/api/logs",                            api_logs)
+    app.router.add_get(   "/api/logfile",                         api_logfile)      # B96
+    app.router.add_get(   "/api/diagnostics",                     api_diagnostics)  # B96
+    app.router.add_post(  "/api/diagnostics",                     api_diagnostics)
     app.router.add_get(   "/api/self",                            api_self)
     app.router.add_get(   "/api/diagnostics/hw",                  api_diagnostics_hw)
     app.router.add_get(   "/api/diagnostics/hwtest/{camera_id}",  api_diagnostics_hwtest)
@@ -2114,11 +2316,16 @@ async def _on_shutdown(app: web.Application) -> None:
     log.info(f"Graceful shutdown complete "
              f"(cancelled {cancelled_tasks} task(s), "
              f"killed {len(procs_to_kill)} ffmpeg child(ren))")
+    # B96: write the last lines to the log file before the process ends
+    if _LOG_LISTENER is not None:
+        _LOG_LISTENER.stop()
 
 
 async def main() -> None:
     global _STOP_EVENT, _GO2RTC_TASK, _MOTION_TASK
 
+    _start_file_log()       # B96: AnyCam's own 7-day log, before anything else logs
+    _diag_load()            # B96: the Diagnostics switch, if still on
     load_cameras()
     load_blacklist()
     load_removed()          # 3.7.5-rc2.0 (B53)
@@ -2147,6 +2354,8 @@ async def main() -> None:
     # 3.6.0 (C14): recordings waiting to upload, then the uploader
     upload_load()
     asyncio.create_task(upload_worker())
+    # C37: the storage warning, and Overwrite or Stop at the full limit
+    asyncio.create_task(disk_loop())
 
     # ── Graceful shutdown plumbing ────────────────────────────────────────────
     # _STOP_EVENT is set by SIGTERM/SIGINT handlers below. main() blocks on it,
@@ -2217,7 +2426,7 @@ async def main() -> None:
 
 
 # 3.0.0-rc1.1: give the other modules the names they take from this file.
-anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload)
+anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk)
 
 if __name__ == "__main__":
     asyncio.run(main())

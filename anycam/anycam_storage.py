@@ -21,7 +21,7 @@ log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = (
-    'MEDIA_DIR',
+    'MEDIA_DIR', 'disk_status',        # C37: the storage limits for the bar
 )
 
 
@@ -40,6 +40,7 @@ async def api_storage_list(request: web.Request) -> web.Response:
         }
     except Exception:
         disk = {"total_gb": 0, "used_gb": 0, "free_gb": 0, "pct_used": 0}
+    disk.update(disk_status())         # C37: warn_pct, full_pct, full_action, recording_stopped
 
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     folders = []
