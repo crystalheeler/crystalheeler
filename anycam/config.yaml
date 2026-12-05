@@ -1,6 +1,6 @@
 name: "AnyCam"
 description: "Scans the local network for IP cameras (RTSP, ONVIF, MJPEG, HLS, RTMP, WebRTC, WS-RTSP) and displays live feeds in a card grid."
-version: "4.2.0"
+version: "4.3.0"
 slug: "camera_discovery"
 init: false
 host_network: true
@@ -21,7 +21,10 @@ options:
   motion_clip_padding_secs: 3
   motion_calibration_log: false
   unrestricted_storage_browser: false
-  log_debug: true
+  storage_warning_pct: 50
+  storage_full_pct: 75
+  storage_full_action: overwrite
+  log_debug: false
   log_info: true
   log_warning: true
   log_error: true
@@ -39,6 +42,9 @@ schema:
   motion_clip_padding_secs: "int(0,30)"
   motion_calibration_log: bool
   unrestricted_storage_browser: bool
+  storage_warning_pct: "int(1,99)"
+  storage_full_pct: "int(1,99)"
+  storage_full_action: "list(overwrite|stop)"
   log_debug: bool
   log_info: bool
   log_warning: bool
@@ -46,6 +52,8 @@ schema:
 
 map:
   - type: media
+    read_only: false
+  - type: addon_config
     read_only: false
 
 boot: auto

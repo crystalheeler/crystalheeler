@@ -1,3 +1,29 @@
+## 4.3.0
+
+AnyCam warns before the recordings disk fills, and keeps 7 days of its own log.
+
+### Changes & improvements
+
+- **Storage warning.** At 50% disk use (a setting), Home Assistant shows a notification. It goes away when the use falls 5 points below the limit.
+- **Overwrite or Stop at the full limit.** At 75% (a setting), Overwrite, the default, deletes the oldest recordings. Stop makes no new recordings; live view and motion detection go on. The Storage tab's bar shows both limits.
+- **AnyCam's own log, kept 7 days.** The Storage tab's Download Log button sends it as one file. It is also in the add-on's config folder, under addon_configs, for Samba, SSH and the File editor.
+- **Diagnostics switch.** A Storage tab button turns the detailed DEBUG lines on for 24 hours, with no restart.
+- **A shorter log.** Motion writes one line per camera every 15 minutes, not one a minute, and one line per recording start. A repeated warning shows once, then once every 30 minutes with a count.
+- **Log Debug is off by default** for a new install.
+
+### Bugs fixed
+
+- **A camera outage pushed everything else out of the log.** Its retries wrote about 970 lines an hour; repeats are now limited.
+- **A full disk made recordings fail with no warning.** AnyCam now warns first and acts at the full limit.
+
+### Known issues
+
+- **Log Debug stays on in an existing install where it was on.** Turn it off in the Configuration tab; the Diagnostics switch covers short checks.
+- **The storage limits are of the whole disk.** On Home Assistant OS that disk also holds Home Assistant and its backups. When other files fill it, AnyCam stops recording.
+- **Overwrite keeps a recording you renamed**, because it deletes only the names AnyCam gives.
+- **A viewer with no private route to the add-on gets no WebRTC.** Live view then plays over MSE through the page.
+- **Insects in the infrared still record** on both engines; lower the camera's night sensitivity.
+
 ## 4.2.0
 
 AnyCam asks no outside server while it runs: live video uses only the routes your network gives.

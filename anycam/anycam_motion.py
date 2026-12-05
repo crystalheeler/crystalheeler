@@ -42,6 +42,7 @@ NEEDS = (
     '_dahua_sub_stream', '_drain_stderr', '_snap_last_access',
     '_snap_state', '_stop_proc', '_throttle_wait_if_needed', 'build_authenticated_url',
     'snap_loop', '_card_key',
+    'disk_recording_allowed',          # C37 (anycam_disk imports this file)
 )
 # Per-camera motion state
 _MOTION: dict = {}   # camera_id → {enabled, recording, last_motion, proc, clip_path}
@@ -198,7 +199,8 @@ def _motion_hold_open(ms: dict, t: float, now_m: float) -> None:
 def _motion_hold_cancel(camera_id: str, ms: dict, why: str) -> None:
     ms["hold"] = None
     ms.pop("cal_slow", None)
-    log.info(f"Motion [{camera_id}]: not recorded — {why}")
+    log.debug(f"Motion [{camera_id}]: not recorded — {why}")
+    _motion_count(ms, "held")                                      # B96
     _cal_reason(ms, why)
 
 
@@ -260,7 +262,8 @@ def _motion_colour(camera_id: str, chroma: float, now_m: float, frames: int) -> 
         if before and _motion_colour_switch(sum(before) / len(before), chroma):
             t = frames / MOTION_DETECT_FPS
             if t - ms.get("colour_switch_t", float("-inf")) > MOTION_LIGHT_HOLD_S:
-                log.info(f"Motion [{camera_id}]: the camera switched between infrared and colour "
+                _motion_count(ms, "colour")                                # B96
+                log.debug(f"Motion [{camera_id}]: the camera switched between infrared and colour "
                          f"(colour {sum(before) / len(before):.1f} → {chroma:.1f}) — treated as a "
                          f"light change, not recorded")
             ms["colour_switch_t"] = ms["light_t"] = t
@@ -285,7 +288,7 @@ def _motion_decide(camera_id: str, ms: dict, ref: tuple, thumb: tuple,
             # 1 s on, that picture is the reference: the same change again.
             ms["echo_of"] = hits[0][2]
             ms["peak_single"] = ms.get("peak_single", 0) + 1
-            log.info(f"Motion [{camera_id}]: {hits[0][1]:.1f}% changed in one picture "
+            log.debug(f"Motion [{camera_id}]: {hits[0][1]:.1f}% changed in one picture "
                      f"only — not recorded (most often an insect near the lens)")
             _cal_reason(ms, "one picture only (often an insect near the lens)")
             # 3.9.0 (B78): nor may the slow-movement check use that picture later
@@ -478,7 +481,8 @@ def _motion_objects(camera_id: str, ms: dict, prev: tuple, curr: tuple, flags: b
         steps = [(round(x, 1), round(y, 1), n) for _t, x, y, n, _b, _f in tr["path"]]
         where = ("outside the zones" if name is None and anycam_zones.has_zones(camera_id)
                  else "in " + _cal_label(name, anycam_zones.has_zones(camera_id)))
-        log.info(f"Motion [{camera_id}]: an object {where} — {pct:.2f}% of the "
+        _motion_count(_motion_state(camera_id), "objects")             # B96
+        log.debug(f"Motion [{camera_id}]: an object {where} — {pct:.2f}% of the "
                  f"picture, moved {tr['travel']:.0%} of its width in {len(tr['path'])} pictures")
         log.debug(f"Motion [{camera_id}]: object {tr['id']}: path {steps}, brighter "
                   f"{tr['last']['bright']:.0%}, fill {tr['last']['fill']:.2f}")
@@ -555,7 +559,8 @@ def _motion_light_pause(camera_id: str, ms: dict, t: float) -> bool:
             ms["lp"] = None
             ms["lp_last"] = {"end": t, "first": lp["first"], "start_m": lp["start_m"],
                              "end_m": time.monotonic()}
-            log.info(f"Motion [{camera_id}]: the camera turned to colour — a light was "
+            _motion_count(ms, "lamp")                                      # B96
+            log.debug(f"Motion [{camera_id}]: the camera turned to colour — a light was "
                      f"switched on, not a passing one; detection goes on")
         else:
             lp["quiet"] = lp["quiet"] + 1 if pct < LIGHT_QUIET_PCT else 0
@@ -593,7 +598,8 @@ def _motion_light_pause(camera_id: str, ms: dict, t: float) -> bool:
         if start:
             ms["lp"] = {**start, "quiet": 0, "chroma0": chroma}
             _motion_slow_forget(ms)
-            log.info(f"Motion [{camera_id}]: {what} — detection paused until the picture settles")
+            _motion_count(ms, "passing")                                   # B96
+            log.debug(f"Motion [{camera_id}]: {what} — detection paused until the picture settles")
             paused = True
     hist.append((t, pct, share, fill))
     if paused:
@@ -641,7 +647,8 @@ def _motion_second_look(camera_id: str, older: tuple | None, thumb: tuple) -> bo
         frac, spread = _motion_diff(older, thumb)
         if spread <= MOTION_LIGHT_FRACTION and frac * 100.0 >= _motion_area_now(camera_id):
             return True
-    log.info(f"Motion [{camera_id}]: changed against the last picture only — not recorded "
+    _motion_count(_motion_state(camera_id), "lastonly")                # B96
+    log.debug(f"Motion [{camera_id}]: changed against the last picture only — not recorded "
              f"(most often an insect near the lens)")
     _cal_reason(_MOTION.get(camera_id) or {}, "changed against the last picture only")
     return False
@@ -875,7 +882,7 @@ def _motion_judge(camera_id: str, prev: tuple[bytes, float, float],
                    zoned, spread > MOTION_LIGHT_FRACTION)
     # 3.4.0 (answer 10): the light rule stays on the whole picture
     if spread > MOTION_LIGHT_FRACTION:
-        log.info(f"Motion [{camera_id}]: change across {spread:.0%} of the "
+        log.debug(f"Motion [{camera_id}]: change across {spread:.0%} of the "
                  f"picture ({pct:.0f}% of it changed) — treated as a light "
                  f"change, not recorded")
         return "light", pct
@@ -1074,8 +1081,25 @@ def _motion_zone_peak_text(peaks: dict) -> str:
         for n, (p, need) in sorted(peaks.items(), key=lambda kv: (kv[0] is None, kv[0] or "")))
 
 
+# B96 (CrystalHeeler, 2026-11-03): the minute lines above are DEBUG now; INFO
+# gets one line per camera every 15 minutes. They were half of the log that
+# remained with log_debug off (172 lines an hour on Test System B).
+MOTION_SUMMARY_S = 900
+_MOTION_WHY = (("light", "light change(s)"), ("passing", "passing light(s)"),
+               ("single", "one-picture change(s)"),
+               ("lastonly", "change(s) against the last picture only"),
+               ("held", "start(s) called off"), ("colour", "infrared/colour switch(es)"),
+               ("lamp", "lamp(s) switched on"), ("diskfull", "start(s) refused: disk full"))
+
+
+def _motion_count(ms: dict, key: str, n: int = 1) -> None:
+    """B96: count an event for the 15-minute summary line."""
+    q = ms.setdefault("q15", {})
+    q[key] = q.get(key, 0) + n
+
+
 def _motion_report_peak(camera_id: str, ms: dict, now_m: float) -> None:
-    """Log and reset the minute's largest change (called by the keeper)."""
+    """Log (DEBUG) and reset the minute's largest change; add it to the 15 minutes."""
     start = ms.setdefault("peak_since", now_m)
     if now_m - start < MOTION_PEAK_REPORT_S:
         return
@@ -1083,34 +1107,61 @@ def _motion_report_peak(camera_id: str, ms: dict, now_m: float) -> None:
     single, repeat = ms.get("peak_single", 0), ms.get("peak_repeat", 0)
     ms["peak_since"], ms["peak_n"], ms["peak_pct"], ms["peak_light"] = now_m, 0, 0.0, 0
     ms["peak_single"] = ms["peak_repeat"] = 0
+    q = ms.setdefault("q15", {})
+    q.setdefault("since", start)
     zone_peaks = ms.pop("zone_peaks", None)
     if zone_peaks:
         ms["last_zone_peaks"] = zone_peaks
-        # 3.9.0 (B70): INFO only when a zone saw movement, DEBUG for a still minute
-        moved = any(p >= CAL_FLOOR_MIN_PCT for p, _need in zone_peaks.values())
-        (log.info if moved else log.debug)(
-            f"Motion [{camera_id}]: zones in the last {MOTION_PEAK_REPORT_S} s: "
-            f"{_motion_zone_peak_text(zone_peaks)}")
-    if not n:
+        log.debug(f"Motion [{camera_id}]: zones in the last {MOTION_PEAK_REPORT_S} s: "
+                  f"{_motion_zone_peak_text(zone_peaks)}")
+        zq = q.setdefault("zones", {})
+        for name, (p, need) in zone_peaks.items():
+            if name not in zq or p > zq[name][0]:
+                zq[name] = (p, need)
+    if n:
+        ms["last_peak_pct"] = pct      # for the settings panel's live readout
+        cfg = _motion_cfg(camera_id)
+        extra = f"; {light} light change(s) ignored" if light else ""
+        extra += f"; {single} single-picture change(s) ignored" if single else ""
+        extra += f"; {repeat} repeated picture(s)" if repeat else ""
+        boost = _motion_boost(camera_id)
+        needed = _motion_level_for_pct(pct, boost)
+        at = (f"would record at sensitivity {needed} or higher" if needed <= 100
+              else "too small to record at any sensitivity")
+        mode = (f"night +{boost}" if boost else "day")
+        chroma = ms.get("chroma")
+        colour = f", colour {chroma:.1f}" if chroma is not None else ""
+        log.debug(f"Motion [{camera_id}]: largest change in the last {MOTION_PEAK_REPORT_S} s: "
+                  f"{pct:.1f}% of the picture, {at} (set to {cfg['level']}, {mode}, "
+                  f"{_motion_area_now(camera_id):.2f}%{colour}; {n} comparisons{extra})")
+        q["n"] = q.get("n", 0) + n
+        q["pct"] = max(q.get("pct", 0.0), pct)
+        for key, v in (("light", light), ("single", single), ("repeat", repeat)):
+            if v:
+                q[key] = q.get(key, 0) + v
+    _motion_report_quarter(camera_id, ms, now_m)
+
+
+def _motion_report_quarter(camera_id: str, ms: dict, now_m: float) -> None:
+    """B96: one INFO line per camera every 15 minutes, then start again."""
+    q = ms.get("q15") or {}
+    if now_m - q.get("since", now_m) < MOTION_SUMMARY_S:
         return
-    ms["last_peak_pct"] = pct      # for the settings panel's live readout
-    cfg = _motion_cfg(camera_id)
-    extra = f"; {light} light change(s) ignored" if light else ""
-    extra += f"; {single} single-picture change(s) ignored" if single else ""
-    extra += f"; {repeat} repeated picture(s)" if repeat else ""
-    boost = _motion_boost(camera_id)
-    needed = _motion_level_for_pct(pct, boost)
-    at = (f"would record at sensitivity {needed} or higher" if needed <= 100
-          else "too small to record at any sensitivity")
-    mode = (f"night +{boost}" if boost else "day")
-    chroma = ms.get("chroma")
-    colour = f", colour {chroma:.1f}" if chroma is not None else ""
-    # INFO when something moved, DEBUG for a still scene, so a quiet night
-    # does not fill the log.
-    (log.info if pct >= 0.5 or light or single else log.debug)(
-        f"Motion [{camera_id}]: largest change in the last {MOTION_PEAK_REPORT_S} s: "
-        f"{pct:.1f}% of the picture, {at} (set to {cfg['level']}, {mode}, "
-        f"{_motion_area_now(camera_id):.2f}%{colour}; {n} comparisons{extra})")
+    ms["q15"] = {"since": now_m}
+    parts = [f"{q.get('n', 0)} comparisons",
+             f"largest change {q.get('pct', 0.0):.1f}% of the picture "
+             f"(records at {_motion_area_now(camera_id):.2f}%)"]
+    zones = {k: v for k, v in (q.get("zones") or {}).items() if v[0] >= CAL_FLOOR_MIN_PCT}
+    if zones:
+        parts.append("zones: " + _motion_zone_peak_text(zones))
+    rec = q.get("rec", 0)
+    parts.append(f"{rec} recording(s)" if rec else "no recording")
+    why = [f"{q[k]} {label}" for k, label in _MOTION_WHY if q.get(k)]
+    if why:
+        parts.append("not recorded: " + ", ".join(why))
+    if q.get("objects"):
+        parts.append(f"{q['objects']} object(s) followed")
+    log.info(f"Motion [{camera_id}]: last {MOTION_SUMMARY_S // 60} min: " + "; ".join(parts))
 
 
 def _motion_finish_files(camera_id: str, ms: dict) -> None:
@@ -2358,6 +2409,13 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     # frame arriving meanwhile cannot start a second ffmpeg.
     ms["recording"] = True
     cfg      = _motion_cfg(camera_id)
+    # C37 (CrystalHeeler, 2026-12-05): no new recording at the disk's full
+    # limit, once Overwrite has had its turn; anycam_disk says why, once.
+    if not await disk_recording_allowed(Path(cfg["path"])):
+        ms["recording"] = False
+        _motion_count(ms, "diskfull")
+        log.debug(f"Motion [{camera_id}]: not recorded — the disk is at its full limit")
+        return
     cam_dir  = await _ensure_cam_dir(camera, Path(cfg["path"]))
     ts       = time.strftime("%Y%m%d-%H%M%S")            # 4.1.1: dashes, no underscores
     zone     = ms.get("judge_zone")
@@ -2373,8 +2431,9 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     ms["rec_zone_list"] = [zone] if zone is not None else []     # 3.9.0 (C31)
     if _cal_on():
         _cal_recorded(ms, zone, base)                   # 3.8.2: the calibration log
+    _motion_count(ms, "rec")                                       # B96
+    by = f' by zone "{zone}"' if zone is not None else ""          # B96: one line per start
     if zone is not None:
-        log.info(f"Motion [{camera_id}]: recording started by zone \"{zone}\"")
         anycam_zones.REC_ZONES[base] = zone
         try:
             await asyncio.to_thread(_rec_zones_save)
@@ -2399,7 +2458,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
         pre_s = buf.preroll_seconds(time.monotonic(), want_s)
         light = (", which includes a passing light"
                  if want_s > MOTION_PREROLL_S + held + 1e-6 else "")
-        log.info(f"Motion [{camera_id}]: recording started → {clip} (from "
+        log.info(f"Motion [{camera_id}]: recording started{by} → {clip} (from "
                  f"{pre_s:.1f} s before the motion{light}; a new file every "
                  f"{cfg['clip_s']} s while motion continues)")
         try:
@@ -2421,7 +2480,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
         ms["writer"] = writer
         await _motion_write(camera_id, ms, writer, bytes(queued))
         return
-    log.info(f"Motion [{camera_id}]: recording started → {clip} (no pre-roll: the "
+    log.info(f"Motion [{camera_id}]: recording started{by} → {clip} (no pre-roll: the "
              f"recording stream is not running yet; a new file every "
              f"{cfg['clip_s']} s while motion continues)")
     try:

@@ -754,6 +754,8 @@ header h1{{cursor:pointer}}
     <button class="btn btn-secondary btn-sm" onclick="openUpload(null)" title="Copy recordings to a server by SFTP, FTPS or FTP">&#x21E7; Remote Storage</button>
     <button class="btn btn-secondary btn-sm" onclick="downloadMotionCopy()" title="Download a copy of every camera's motion and zone settings">&#x2913; Save Motion &amp; Zone Settings</button>
     <button class="btn btn-secondary btn-sm" onclick="openRestore()" title="Restore motion and zone settings from saved copies">&#x2912; Restore Motion &amp; Zone Settings</button>
+    <button class="btn btn-secondary btn-sm" onclick="downloadLog()" title="Download AnyCam's own log: up to 7 days in one file">&#x2913; Download Log</button>
+    <button class="btn btn-secondary btn-sm" id="diag-btn" onclick="toggleDiag()" title="Log detailed DEBUG lines for 24 hours">&#x1F527; Diagnostics: off</button>
     <button class="btn btn-secondary btn-sm" onclick="loadStorage()">&#x21BB; Refresh</button>
   </div>
   <!-- Explorer pane: nav bar + column headers + file list all inside white box -->
