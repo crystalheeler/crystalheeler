@@ -27,6 +27,7 @@ from anycam_probe import (
 from anycam_snap import (
     _http_digest_header, snap_loop,
 )
+from anycam_go2rtc import LOGIN_CHECKS                      # 4.3.1 (B97)
 from camera_db import (
     STREAM_DB,
 )
@@ -40,6 +41,14 @@ NEEDS = (
     '_throttle_wait_if_needed', 'build_authenticated_url', 'decrypt_creds', 'encrypt_creds',
     'probe_stream_details', 'save_cameras',
 )
+
+
+async def _login_check(camera_id: str, check) -> None:
+    """4.3.1 (B97): run AnyCam's own check after a login; the card waits for it."""
+    try:
+        await check
+    finally:
+        LOGIN_CHECKS.discard(camera_id)
 
 
 def _match_stream_db(camera: dict) -> dict | None:
@@ -159,7 +168,7 @@ async def _probe_db_streams(ip: str, port: int, creds: str | None,
         _THREAD_POOL, _validate_rtsp_urls_single_socket,
         ip, rtsp_port, urls_to_validate,
         username, password, 4.0, None,
-        f"db_probe:{ip}")
+        f"db_probe:{ip}", throttle_s)                  # 4.3.1 (B100)
 
     for url in urls_to_validate:
         if not url_results.get(url, False):
@@ -752,7 +761,7 @@ async def api_set_credentials(request: web.Request) -> web.Response:
                     _THREAD_POOL, _validate_rtsp_urls_single_socket,
                     ip, rtsp_port, [u for _, u in profile_urls],
                     username, password, 6.0, None,
-                    f"{camera_id}/onvif-profiles")
+                    f"{camera_id}/onvif-profiles", throttle_s)    # 4.3.1 (B100)
                 log.info(f"  Single-socket profile validation: "
                          f"{sum(1 for v in url_results.values() if v)}/"
                          f"{len(profile_urls)} OK")
@@ -1092,7 +1101,9 @@ async def api_set_credentials(request: web.Request) -> web.Response:
                                         f"failed for {cam_id} — stream_codec stays "
                                         f"as {stored!r} (may be wrong if ONVIF "
                                         f"misreported)")
-                    asyncio.create_task(_fix_codec())
+                    # 4.3.1 (B97): a card waits until this check ends
+                    LOGIN_CHECKS.add(cid)
+                    asyncio.create_task(_login_check(cid, _fix_codec()))
 
                 return web.json_response({"status": "ok", "channels": 1})
             log.warning(f"  ONVIF: profiles found but no streams resolved — falling back to direct RTSP")

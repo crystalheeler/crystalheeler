@@ -1,3 +1,27 @@
+## 4.3.1
+
+A camera's card plays live after its first login, and its still pictures cost the Pi less.
+
+### Changes & improvements
+
+- **Card still pictures from the sub-stream.** When a card falls back to still pictures, the Pi reads the camera's smaller stream, not its 4K stream. If that stream gives no picture, the card goes back to the main stream.
+- **A card waits for the login check.** After you enter a camera's password, its card shows "Checking the camera after its login" until AnyCam's own check ends.
+- **Live view tries again after 1 minute** when the camera did not answer, without a page reload.
+
+### Bugs fixed
+
+- **The Microseven's card showed still pictures after its first login.** The card asked for live video while AnyCam's own check still held the camera.
+- **The advice blamed the network when the camera did not answer.** It now says that the camera did not answer in time.
+- **The scan listed the Pi and Home Assistant's internal network as mDNS cameras.** It now takes only answers from other devices.
+- **A camera that closes the connection after each stream lost its second stream check.** AnyCam opens a new connection and no longer slows its connections to that camera for 5 minutes.
+- **A frame rate of 0.2 pictures a second.** A short probe's average is no longer taken as the camera's rate.
+
+### Known issues
+
+- **The storage limits are of the whole disk.** On Home Assistant OS that disk also holds Home Assistant and its backups.
+- **A viewer with no private route to the add-on gets no WebRTC.** Live view then plays over MSE through the page.
+- **Insects in the infrared still record** on both engines; lower the camera's night sensitivity.
+
 ## 4.3.0
 
 AnyCam warns before the recordings disk fills, and keeps 7 days of its own log.

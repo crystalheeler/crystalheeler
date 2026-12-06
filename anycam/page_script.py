@@ -1415,9 +1415,14 @@ const SMART_CODEC_HELP = 'If this camera uses H.264+, H.265+ or Smart Codec, tur
 // codec advice only when video arrived without heavy loss. Before, a network
 // that lost a quarter of its packets was blamed on the camera (2026-10-24).
 const NETWORK_HELP = 'The network between this device and the add-on is slow or losing data.';
+// 4.3.1 (B97): go2rtc sent no answer, so it had no video from the camera yet.
+const CAMERA_BUSY_HELP = 'The camera did not answer the add-on in time. It may be busy with another '
+                       + 'connection, or limit how often it is opened. The card tries again in 1 minute.';
 const NO_VIDEO_HELP = 'Either the network between this device and the add-on is slow or losing data, '
                     + 'or the camera sends full pictures too rarely. ' + SMART_CODEC_HELP;
 async function _noVideoCause(el) {
+  // 4.3.1 (B97): no answer from go2rtc: the camera, not the network
+  try { if (el && el.pc && el.pc.remoteDescription === null) return 'the camera did not answer'; } catch (e) {}
   let rtp = null;
   try {
     if (el && el.pc && typeof el.pc.getStats === 'function')
@@ -1437,6 +1442,7 @@ async function _noVideoCause(el) {
 function _noVideoHelp(reason) {
   if (/no picture\)$/.test(reason)) return SMART_CODEC_HELP;
   if (/packets lost\)$/.test(reason)) return NETWORK_HELP;
+  if (/did not answer\)$/.test(reason)) return CAMERA_BUSY_HELP;
   return NO_VIDEO_HELP;
 }
 
@@ -2196,6 +2202,32 @@ if (_focusLandMq) {
 const _cardLive      = {};   // camId -> {el, played, modes, errs, closes, tid}
 const _cardLiveOff   = {};   // camId -> {reason, retryAt}: use snapshots
 const CARD_LIVE_RETRY_MS = 5 * 60 * 1000;   // retry a timeout after 5 min
+// 4.3.1 (B97): a camera that did not answer go2rtc is tried again after 1 min,
+// by a timer. Before, the card kept its still pictures until the page was
+// built again, often until a reload (the Microseven, 2026-12-05).
+const CARD_LIVE_BUSY_RETRY_MS = 60 * 1000;
+const CARD_LOGIN_CHECK_TEXT = 'Checking the camera after its login…';
+
+// 4.3.1 (B97): AnyCam still reads the camera after its login. The card shows
+// that and asks again; it neither reports a failure nor starts still pictures,
+// which would open the camera once more.
+function _cardLiveWait(camId, st, ms) {
+  const ph = document.getElementById('ph-' + camId);
+  if (ph) ph.textContent = CARD_LOGIN_CHECK_TEXT;
+  setTimeout(() => {
+    if (_cardLive[camId] !== st) return;
+    if (_focusCamId) { _cardLiveWait(camId, st, ms); return; }
+    delete _cardLive[camId];
+    if (document.querySelector('[data-snap="' + CSS.escape(camId) + '"]')) cardLiveAttach(camId);
+  }, ms);
+}
+function _cardLiveRetry(camId) {
+  const off = _cardLiveOff[camId];
+  if (!off || off.retryAt === 0 || Date.now() < off.retryAt || _cardLive[camId]) return;
+  if (_focusCamId || !document.querySelector('[data-snap="' + CSS.escape(camId) + '"]')) return;
+  stopSnap(camId);
+  cardLiveAttach(camId);
+}
 let _cardLiveTick = null;
 
 // Called by initSnaps for each card image. True when the card is (or is
@@ -2252,6 +2284,7 @@ async function _cardLiveStart(camId) {
                               + _cardQuery())).json();
   } catch (e) {}
   if (_cardLive[camId] !== st) return;
+  if (info && info.wait_ms) { _cardLiveWait(camId, st, info.wait_ms); return; }   // 4.3.1 (B97)
   if (!info || !info.ok) {
     // Remembered for the page unless the server says to retry (go2rtc
     // still starting) or did not answer.
@@ -2469,7 +2502,10 @@ function _cardLiveFail(camId, st, reason, remember) {
   console.info('[AnyCam] card ' + camId + ' uses snapshots: ' + reason);
   if (!/^card (removed|is gone)$/.test(reason)) _liveFailReport(camId, 'card', reason);
   _cardLiveTeardown(camId, st);
-  _cardLiveOff[camId] = {reason, retryAt: remember ? 0 : Date.now() + CARD_LIVE_RETRY_MS};
+  const busy = !remember && /did not answer\)$/.test(reason);      // 4.3.1 (B97)
+  _cardLiveOff[camId] = {reason, retryAt: remember ? 0
+                         : Date.now() + (busy ? CARD_LIVE_BUSY_RETRY_MS : CARD_LIVE_RETRY_MS)};
+  if (busy) setTimeout(() => _cardLiveRetry(camId), CARD_LIVE_BUSY_RETRY_MS + 100);
   const img = document.querySelector('[data-snap="' + CSS.escape(camId) + '"]');
   // 3.2.0 (C6): a WebRTC or WS-RTSP camera has no still pictures to fall back to
   if (img && img.dataset && img.dataset.nosnap) {

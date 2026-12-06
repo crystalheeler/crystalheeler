@@ -26,6 +26,7 @@ from anycam_probe import (
 )
 import anycam_focus
 from anycam_go2rtc import (
+    _card_snap_stream,                                              # 4.3.1 (B98)
     _classic_sub_stream, _go2rtc_relay, _go2rtc_relay_result, _go2rtc_relayed, _go2rtc_will_relay,
     _relay_retry_due,
     _rtsp_stuck, _rtsp_stuck_mark,
@@ -372,6 +373,26 @@ async def _stop_proc(proc: asyncio.subprocess.Process, *,
         pass
 
 
+# ── 4.3.1 (B98): a card's still pictures from the sub-stream ──────────────
+def _card_snap_choice(camera_id: str, camera: dict, state: dict, hw_label: str) -> dict | None:
+    """The sub-stream for this card's next ffmpeg run, or None for the main stream."""
+    cam = CAMERAS.get(camera_id, camera)
+    sub = None if state.get("card_sub_failed") else _card_snap_stream(cam)
+    if (sub and hw_label != "sw"
+            and (sub.get("stream_codec") or "").lower() != (cam.get("stream_codec") or "").lower()):
+        sub = None      # the hardware decoder was chosen for the main stream's codec
+    state["card_sub_run"] = bool(sub)
+    return sub
+
+
+def _card_sub_gave_nothing(camera_id: str, state: dict, frames: int, native_res: bool) -> None:
+    """After a card's run on the sub-stream gave no picture, the main stream."""
+    if native_res or frames or not state.get("card_sub_run") or state.get("card_sub_failed"):
+        return
+    state["card_sub_failed"] = True
+    log.warning(f"SNAP [{camera_id}]: the sub-stream gave no picture — the main stream for this card")
+
+
 async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = False) -> None:
     """
     Background task: keeps ffmpeg running for one camera, continuously
@@ -583,6 +604,14 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                 fps_label = f"adaptive:{tier_fps}fps profile[{prof_idx}] ({res_label})"
                 state["classic_mode"] = "full"
             ada["run_start"] = time.monotonic()
+        elif card_sub := _card_snap_choice(camera_id, camera, state, hw_label):
+            # 4.3.1 (B98): a card's pictures from the smaller stream the card plays live
+            ffmpeg_url = build_authenticated_url(CAMERAS.get(camera_id, camera),
+                                                 url=card_sub["url"]) or ffmpeg_url
+            sub_hevc  = (card_sub.get("stream_codec") or "").lower() in ("hevc", "h265")
+            vf_used   = f"fps={8 if sub_hevc else 10},scale=640:-2,format=yuvj420p"
+            fps_label = (f"card: sub-stream {card_sub.get('stream_width')}x"
+                         f"{card_sub.get('stream_height') or '?'}")
         elif is_hevc and stream_w >= 3840:
             # 3.0.1 (B20): the Pi decodes 3840x2160 H.265 in software slower
             # than the camera sends it (2026-10-02: 2 to 25 pictures a second
@@ -888,6 +917,7 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                             hw_tried = False
                             hw_run   = ""
                             continue
+                        _card_sub_gave_nothing(camera_id, state, frames, native_res)
                         log.warning(f"SNAP [{camera_id}]: "
                                     f"30s read timeout after {frames} frames")
                         break
@@ -936,6 +966,8 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                             state["smooth_failed"] = True
                             log.warning(f"SNAP [{camera_id}]: the sub-stream gave no picture — "
                                         f"full size for this view")
+                        if not state.get("focus_leave_kill"):
+                            _card_sub_gave_nothing(camera_id, state, frames, native_res)
                         if state.get("focus_leave_kill"):
                             log.info(f"SNAP [{camera_id}]: ffmpeg killed "
                                      f"by focus-leave after {frames} frames "
@@ -1824,6 +1856,11 @@ async def handle_snapshot(request: web.Request) -> web.Response:
     # than the main stream (e.g. the Microseven: main=HEVC/RTSP, sub=MJPEG/HTTP).
     # The thumbnail loop already runs at fps=10,scale=640:-2 so CPU/bandwidth
     # is low regardless of which stream is used.
+    # 4.3.1 (B98): not so. Scaling comes after the decode, and the Pi decoded
+    # a 3840-wide H.264 stream in software for 640-wide pictures (2026-12-05).
+    # _launch_snap now reads the smallest measured RTSP stream, never MJPEG or
+    # HTTP (_card_snap_stream), and goes back to this main stream when that
+    # stream gives no picture.
     url = build_authenticated_url(camera)
     snap_camera = camera
     if not url:

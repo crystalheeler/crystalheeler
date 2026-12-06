@@ -19,6 +19,8 @@ import time
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse, quote
 
+import anycam_gate                                  # 4.3.1 (B100)
+
 from anycam_host import H
 from anycam_brand import (
     CAMERA_KEYWORDS, _DB_MANUFACTURERS, identify_manufacturer, lookup_oui,
@@ -1144,8 +1146,15 @@ def _validate_rtsp_urls_single_socket(
     timeout: float = 6.0,
     host_meta: dict | None = None,
     label: str = "",
+    reconnect_wait_s: float = 0.0,
 ) -> dict:
     """2.3.0: Validate a list of FULL RTSP URLs over a SINGLE TCP socket.
+
+    4.3.1 (B100): a camera may close the connection after a TEARDOWN; the
+    Microseven and the Hikvision did (2026-12-05), and the next address then
+    failed with a reset that counted against the camera. Such a close now
+    opens one new connection, after the camera's turn in the connection gate
+    when reconnect_wait_s (its cooldown) is given, and is not counted.
 
     Sibling to _probe_rtsp_paths_single_socket but with two key
     differences:
@@ -1254,6 +1263,7 @@ def _validate_rtsp_urls_single_socket(
     sock      = None
     next_cseq = 1
     auth_val: str | None = None
+    after_teardown = False          # 4.3.1 (B100)
 
     # 2.3.2 defense-in-depth: warn if the URLs being walked don't actually
     # point to the host:port we're about to connect to. The 2.3.0+ caller
@@ -1319,10 +1329,32 @@ def _validate_rtsp_urls_single_socket(
             _log(f"({url_idx+1}/{len(urls)}) validating {_strip_creds(rtsp_url)}")
 
             # ── OPTIONS ──────────────────────────────────────────────
+            resp, opt_err = "", None
             try:
                 resp = roundtrip("OPTIONS", next_cseq, uri=rtsp_url)
                 next_cseq += 1
             except Exception as e:
+                opt_err = e
+            if after_teardown and (opt_err is not None or not resp):
+                # 4.3.1 (B100): closed after the TEARDOWN; one new connection
+                _log("the camera closed the connection after TEARDOWN — opening a new one")
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                if reconnect_wait_s > 0:
+                    time.sleep(anycam_gate.reserve(host, reconnect_wait_s) or 0.0)
+                resp, opt_err, auth_val = "", None, None    # a new connection, a new challenge
+                try:
+                    sock = socket.create_connection((host, port), timeout=timeout)
+                    sock.settimeout(timeout)
+                    resp = roundtrip("OPTIONS", next_cseq, uri=rtsp_url)
+                    next_cseq += 1
+                except Exception as e:
+                    opt_err = e
+            after_teardown = False
+            if opt_err is not None:
+                e = opt_err
                 _log(f"OPTIONS exception → bailing remaining: {e}")
                 # 2.4.0-rc3.5 ACD: see _probe_rtsp_paths_single_socket.
                 # 2.5.0-rc1.4: callers can suppress ACD recording via
@@ -1511,6 +1543,7 @@ def _validate_rtsp_urls_single_socket(
                 next_cseq += 1
             except Exception:
                 pass  # TEARDOWN failure is non-fatal
+            after_teardown = True           # 4.3.1 (B100)
 
             results[rtsp_url] = True
             _log(f"  → probe_ok=True for {_strip_creds(rtsp_url)}")
