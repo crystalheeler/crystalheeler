@@ -281,7 +281,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.3.0"  # must match config.yaml
+CURRENT_VERSION = "4.3.1"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -1633,6 +1633,24 @@ def build_authenticated_url(camera: dict, url_key: str = "stream_url",
     return url
 
 
+def _probe_fps(video: dict) -> float:
+    """4.3.1 (B100): a stream's frame rate from ffprobe, 0 when it is unknown.
+
+    The average comes from the few pictures of a short probe, and gave 0.2 for
+    the Microseven's 4K stream (2026-12-05). A rate outside 1-120 is no rate:
+    the stated rate is tried next, then 0.
+    """
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            n, d = str(video.get(key) or "0/1").split("/")
+            fps = int(n) / int(d) if int(d) else 0.0
+        except ValueError:
+            fps = 0.0
+        if 1 <= fps <= 120:
+            return round(fps, 1)
+    return 0
+
+
 async def probe_stream_details(url: str, proto: str) -> dict:
     """
     Run ffprobe on a confirmed stream URL to extract codec, resolution,
@@ -1655,11 +1673,7 @@ async def probe_stream_details(url: str, proto: str) -> dict:
         audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
         result: dict = {}
         if video:
-            try:
-                n, d = video.get("avg_frame_rate", "0/1").split("/")
-                fps = round(int(n) / int(d), 1) if int(d) else 0
-            except Exception:
-                fps = 0
+            fps = _probe_fps(video)                     # 4.3.1 (B100)
             result.update({
                 "stream_codec":   video.get("codec_name", ""),
                 "stream_width":   video.get("width"),

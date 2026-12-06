@@ -288,6 +288,11 @@ def _build_mdns_query(service: str) -> bytes:
     return header + qname + footer
 
 
+def mdns_is_answer(data: bytes) -> bool:
+    """4.3.1 (B99): True for an mDNS answer (QR bit set), False for a question."""
+    return len(data) >= 12 and bool(data[2] & 0x80)
+
+
 def mdns_discover(timeout: int = 5) -> list[dict]:
     """
     mDNS (Bonjour) discovery on 224.0.0.251:5353.
@@ -302,6 +307,10 @@ def mdns_discover(timeout: int = 5) -> list[dict]:
     CAMERA_BYTES = [b"_rtsp", b"_onvif", b"_camera", b"_nvr", b"camera", b"ipcam"]
 
     results, seen = [], set()
+    # 4.3.1 (B99): the add-on's own addresses, also Home Assistant's internal
+    # networks. AnyCam's own questions come back from them, and each holds
+    # "_camera", so the Pi and the Supervisor's gateway were listed as cameras.
+    own = {a for _, a in anycam_net.interface_addresses()}
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -329,6 +338,8 @@ def mdns_discover(timeout: int = 5) -> list[dict]:
             try:
                 data, addr = sock.recvfrom(65535)
                 ip = addr[0]
+                if not mdns_is_answer(data) or ip in own:     # 4.3.1 (B99)
+                    continue
                 if ip not in seen and any(cb in data for cb in CAMERA_BYTES):
                     seen.add(ip)
                     results.append({"ip": ip, "name": ip, "source": "mDNS"})

@@ -89,6 +89,12 @@ _GO2RTC_READY = False
 _GO2RTC_STREAMS: dict[str, str] = {}
 _GO2RTC_STREAM_CAM: dict[str, str] = {}   # stream name -> camera_id
 _GO2RTC_PLAYER_BYTES: bytes | None = None
+# 4.3.1 (B97): cameras AnyCam still reads after a login (the codec check).
+# A card waits for the check to end: a camera that limits how often it is
+# opened gave go2rtc no answer in time while the check held it (2026-12-05).
+LOGIN_CHECKS: set[str] = set()
+LOGIN_CHECK_REASON = "checking the camera after its login"
+LOGIN_CHECK_WAIT_MS = 3000
 
 
 def _go2rtc_webrtc_conf(ips: list[str] | None) -> dict:
@@ -576,6 +582,31 @@ def _classic_sub_stream(camera: dict) -> str | None:
     return None
 
 
+def _card_snap_stream(camera: dict) -> dict | None:
+    """4.3.1 (B98): the stream a card's still pictures read, or None for the main one.
+
+    The smallest measured RTSP stream narrower than the main one, the stream
+    a live card plays. A card's pictures are 640 wide at most; before, the Pi
+    decoded the main stream, 3840 wide on the Microseven, in software.
+    """
+    main = camera.get("stream_url") or ""
+    main_w = camera.get("stream_width") or 0
+    if not main.lower().startswith(("rtsp://", "rtsps://")) or not main_w:
+        return None
+    plain = _strip_creds(main)
+    best = None
+    for prof in camera.get("stream_profiles") or []:
+        u = prof.get("url") or ""
+        w = prof.get("stream_width") or 0
+        if (not u.lower().startswith(("rtsp://", "rtsps://")) or _strip_creds(u) == plain
+                or (prof.get("stream_codec") or "").lower() in ("mjpeg", "jpeg")
+                or not w or w >= main_w):
+            continue
+        if best is None or w < (best.get("stream_width") or 0):
+            best = prof
+    return best
+
+
 # ── 3.8.1 (C26), 3.8.2 (B65): the connection gate for rate-limited cameras ──
 # go2rtc redials a dropped source after 1 s, five times (no setting in
 # 1.9.14), and with pre-warm a source is held all the time. A camera whose
@@ -961,6 +992,8 @@ LIVE_FAIL_WHERE = ("card", "enhanced view", "enhanced view retry")   # 3.7.3 (B4
 SMART_CODEC_HINT = ("if this camera uses H.264+, H.265+ or Smart Codec, turn it off, or set "
                     "its I-frame interval equal to its frame rate")
 NETWORK_HINT = "the network between the viewer and the add-on is slow or losing data"   # 4.2.0 (B83)
+CAMERA_BUSY_HINT = ("the camera did not answer go2rtc in time; it may be busy with another "
+                    "connection; the card tries again in 1 minute")          # 4.3.1 (B97)
 
 
 def _live_fail_line(camera_id: str, where: str, reason: str) -> str:
@@ -976,6 +1009,8 @@ def _live_fail_line(camera_id: str, where: str, reason: str) -> str:
             hint = SMART_CODEC_HINT
         elif reason.endswith("packets lost)"):
             hint = NETWORK_HINT
+        elif reason.endswith("did not answer)"):
+            hint = CAMERA_BUSY_HINT
         else:
             hint = f"{NETWORK_HINT}; or {SMART_CODEC_HINT}"
         line += f" ({hint})"
@@ -1108,6 +1143,9 @@ async def api_go2rtc_card(request: web.Request) -> web.Response:
     if not camera:
         return web.json_response({"ok": False, "reason": "camera not found"},
                                  status=404)
+    if camera_id in LOGIN_CHECKS:              # 4.3.1 (B97): the page asks again
+        return web.json_response({"ok": False, "reason": LOGIN_CHECK_REASON,
+                                  "wait_ms": LOGIN_CHECK_WAIT_MS})
     if _rtsp_stuck(camera_id):                 # 3.7.4 (B6, B32): no RTSP to it
         return web.json_response({"ok": False, "reason": RTSP_STUCK_REASON, "retry": True})
     src, codec, reason = _go2rtc_card_source(camera, h265=request.query.get("h265") != "0",
