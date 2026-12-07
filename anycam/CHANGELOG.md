@@ -1,3 +1,22 @@
+## 4.3.2
+
+AnyCam's page opens only through Home Assistant, and recordings come back faster after a DVR outage.
+
+### Changes & improvements
+
+- **A refused request is logged.** The log names the address once an hour, so you can see what tried to open AnyCam.
+
+### Bugs fixed
+
+- **AnyCam's page was open to every device on the network.** Any device could open port 8099 with no Home Assistant login, see the cameras and change their logins. AnyCam now answers only Home Assistant's ingress and the Pi itself.
+- **A recording stream stayed off for minutes after a DVR outage.** It now waits at most 1 minute, and tries again after 10 s once motion detection on that camera is back.
+
+### Known issues
+
+- **The storage limits are of the whole disk.** On Home Assistant OS that disk also holds Home Assistant and its backups.
+- **A viewer with no private route to the add-on gets no WebRTC.** Live view then plays over MSE through the page.
+- **Insects in the infrared still record** on both engines; lower the camera's night sensitivity.
+
 ## 4.3.1
 
 A camera's card plays live after its first login, and its still pictures cost the Pi less.

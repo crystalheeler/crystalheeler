@@ -44,6 +44,7 @@ from PIL import Image   # 2.6.6: pixel-comparison motion detection
 from camera_db import CAMERA_DB, STREAM_DB
 # 3.8.1 (C26): the connection gate's shared record of when each camera may be opened.
 import anycam_gate
+import anycam_net                                             # 4.3.2 (B101)
 # 3.0.0-rc1.1 (E1, stage 2): motion, recording, night boost; the Storage tab.
 import anycam_host
 import anycam_motion
@@ -281,7 +282,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.3.1"  # must match config.yaml
+CURRENT_VERSION = "4.3.2"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -1804,8 +1805,26 @@ async def api_set_log_level(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=400)
 
 
+# 4.3.2 (B101): refuse every caller but Home Assistant's ingress and the Pi.
+_REFUSED_LOGGED: dict[str, float] = {}
+REFUSED_LOG_EVERY_S = 3600.0
+
+
+@web.middleware
+async def _ingress_only(request: web.Request, handler):
+    remote = request.remote or ""
+    if anycam_net.is_allowed_client(remote):
+        return await handler(request)
+    now = time.monotonic()
+    if now - _REFUSED_LOGGED.get(remote, -REFUSED_LOG_EVERY_S) >= REFUSED_LOG_EVERY_S:
+        _REFUSED_LOGGED[remote] = now
+        log.warning(f"Refused a request from {remote} to {request.path}: AnyCam opens only "
+                    f"through Home Assistant (once an hour for each address)")
+    return web.Response(status=403, text="AnyCam opens only through Home Assistant.")
+
+
 def make_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[_ingress_only])
     # Graceful shutdown — fired by runner.cleanup() in main() when SIGTERM
     # or SIGINT sets _STOP_EVENT.
     app.on_shutdown.append(_on_shutdown)

@@ -1490,6 +1490,12 @@ MOTION_PIPE_RETRY_S = 10.0
 # 404 1,970 times in 86 minutes) is retried at 10 s, 20 s, 40 s ... up to
 # 5 min, with one warning at the first failure and one line at recovery.
 MOTION_PIPE_RETRY_MAX_S = 300.0
+# 4.3.2 (B91): the recording stream waits at most 1 min, and tries again after
+# 10 s once live detection on the same camera is back: after a DVR outage the
+# camera works again, and every minute without the stream is a recording
+# without the seconds before the movement. Test System B, 30 Oct 2026: one
+# channel came back 11 min after the outage, at the 6th try.
+MOTION_BUF_RETRY_MAX_S = 60.0
 TS_PACKET = 188
 TS_VIDEO_PID = 0x100            # -mpegts_start_pid in _motion_buffer
 TS_PMT_PID = 0x1000             # ffmpeg's default PMT PID
@@ -1668,6 +1674,16 @@ async def _motion_detector(camera_id: str, url: str) -> None:
             delay = min(delay * 2, MOTION_PIPE_RETRY_MAX_S)
 
 
+async def _buffer_retry_wait(ms: dict, delay: float) -> None:
+    """4.3.2 (B91): sleep up to delay; stop after MOTION_PIPE_RETRY_S once detection is live."""
+    end = time.monotonic() + delay
+    start = time.monotonic()
+    while (left := end - time.monotonic()) > 0:
+        if ms.get("detector_live") and time.monotonic() - start >= MOTION_PIPE_RETRY_S:
+            return
+        await asyncio.sleep(min(1.0, left))
+
+
 async def _motion_buffer(camera_id: str, url: str) -> None:
     """Hold the main stream's last few seconds; feed an active recording."""
     ms = _motion_state(camera_id)
@@ -1730,8 +1746,8 @@ async def _motion_buffer(camera_id: str, url: str) -> None:
             else:
                 log.debug(f"Motion [{camera_id}]: recording stream retry {fails} "
                           f"in {delay:.0f} s")
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, MOTION_PIPE_RETRY_MAX_S)
+            await _buffer_retry_wait(ms, delay)
+            delay = min(delay * 2, MOTION_BUF_RETRY_MAX_S)
 
 
 async def _motion_write(camera_id: str, ms: dict, writer: asyncio.subprocess.Process,
