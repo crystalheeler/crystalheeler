@@ -116,6 +116,8 @@ from anycam_storage import (
 # C37: the storage warning, and Overwrite or Stop at the full limit.
 import anycam_disk
 from anycam_disk import disk_loop, disk_recording_allowed, disk_status
+import anycam_ha                                              # 4.4.0 (D10, D11)
+from anycam_ha import ha_event
 
 log = logging.getLogger("anycam")
 logging.basicConfig(
@@ -282,7 +284,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.3.2"  # must match config.yaml
+CURRENT_VERSION = "4.4.0"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -1829,6 +1831,7 @@ def make_app() -> web.Application:
     # or SIGINT sets _STOP_EVENT.
     app.on_shutdown.append(_on_shutdown)
     app.router.add_get(   "/",                                    handle_index)
+    anycam_ha.add_routes(app)                                     # 4.4.0 (D10, D11)
     app.router.add_get(   "/api/cameras",                         api_cameras)
     app.router.add_get(   "/api/scan/status",                     api_scan_status)
     app.router.add_post(  "/api/scan",                            api_scan)
@@ -2389,6 +2392,8 @@ async def main() -> None:
     asyncio.create_task(upload_worker())
     # C37: the storage warning, and Overwrite or Stop at the full limit
     asyncio.create_task(disk_loop())
+    # 4.4.0 (D10, D11): the Home Assistant integration, discovery and its state push
+    asyncio.create_task(anycam_ha.ha_start())
 
     # ── Graceful shutdown plumbing ────────────────────────────────────────────
     # _STOP_EVENT is set by SIGTERM/SIGINT handlers below. main() blocks on it,
@@ -2459,7 +2464,7 @@ async def main() -> None:
 
 
 # 3.0.0-rc1.1: give the other modules the names they take from this file.
-anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk)
+anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha)
 
 if __name__ == "__main__":
     asyncio.run(main())

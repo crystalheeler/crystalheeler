@@ -1,6 +1,6 @@
 name: "AnyCam"
 description: "Scans the local network for IP cameras (RTSP, ONVIF, MJPEG, HLS, RTMP, WebRTC, WS-RTSP) and displays live feeds in a card grid."
-version: "4.3.2"
+version: "4.4.0"
 slug: "camera_discovery"
 init: false
 host_network: true
@@ -55,6 +55,13 @@ map:
     read_only: false
   - type: addon_config
     read_only: false
+  # 4.4.0 (D10): AnyCam copies its integration to custom_components/anycam
+  - type: homeassistant_config
+    read_only: false
+
+# 4.4.0 (D10): tells Home Assistant where AnyCam is; the integration takes it
+discovery:
+  - anycam
 
 boot: auto
 ingress: true

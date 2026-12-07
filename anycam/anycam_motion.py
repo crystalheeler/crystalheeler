@@ -43,6 +43,7 @@ NEEDS = (
     '_snap_state', '_stop_proc', '_throttle_wait_if_needed', 'build_authenticated_url',
     'snap_loop', '_card_key',
     'disk_recording_allowed',          # C37 (anycam_disk imports this file)
+    'ha_event',                        # D11 (anycam_ha imports this file)
 )
 # Per-camera motion state
 _MOTION: dict = {}   # camera_id → {enabled, recording, last_motion, proc, clip_path}
@@ -1201,6 +1202,8 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
                     f"written in {clip.parent} — see the REC: lines above")
     # 3.6.0 (C14): upload the finished files, if the camera has a destination
     anycam_upload.enqueue(camera_id, parts)
+    if parts:
+        ha_event(camera_id, "recording_saved", {"files": parts})   # 4.4.0 (D11)
 
 
 def _motion_quiet(camera_id: str, ms: dict, now_m: float) -> bool:
@@ -2448,6 +2451,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     if _cal_on():
         _cal_recorded(ms, zone, base)                   # 3.8.2: the calibration log
     _motion_count(ms, "rec")                                       # B96
+    ha_event(camera_id, "motion_started", {"zone": zone})          # 4.4.0 (D11)
     by = f' by zone "{zone}"' if zone is not None else ""          # B96: one line per start
     if zone is not None:
         anycam_zones.REC_ZONES[base] = zone
@@ -2575,7 +2579,14 @@ async def api_motion_toggle(request: web.Request) -> web.Response:
             want = (await request.json()).get("enabled")
         except (ValueError, AttributeError):
             want = None
-    ms["enabled"] = (not ms["enabled"]) if want is None else bool(want)
+    enabled = await set_armed(camera_id, (not ms["enabled"]) if want is None else bool(want))
+    return web.json_response({"motion_enabled": enabled})
+
+
+async def set_armed(camera_id: str, want: bool) -> bool:
+    """Arm or disarm motion recording; the page's button and Home Assistant's switch (D11)."""
+    ms = _motion_state(camera_id)
+    ms["enabled"] = bool(want)
     _motion_reset_prev(camera_id)
     if ms["enabled"]:
         _motion_ensure_pipelines(camera_id)
@@ -2588,7 +2599,7 @@ async def api_motion_toggle(request: web.Request) -> web.Response:
         await asyncio.to_thread(_motion_save)
     except OSError as ex:
         log.warning(f"Motion: could not save {MOTION_FILE}: {ex}")
-    return web.json_response({"motion_enabled": ms["enabled"]})
+    return ms["enabled"]
 
 
 async def api_motion_all(request: web.Request) -> web.Response:

@@ -1,0 +1,14 @@
+{
+  "domain": "anycam",
+  "name": "AnyCam",
+  "after_dependencies": ["frontend", "hassio"],
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["http"],
+  "documentation": "https://github.com/crystalheeler/anycam",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/crystalheeler/anycam/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

@@ -33,6 +33,21 @@ const DPORT = {RTSP:554,ONVIF:80,MJPEG:80,HLS:80,RTMP:1935,WebRTC:443,'WS-RTSP':
 
 let cameras=[], pollT=null, pscanT=null, renameId=null, _paused=false;
 
+// 4.4.0 (D10): ?embed=<camera id> shows that one card alone, for the AnyCam card on a
+// Home Assistant dashboard: the login prompt as AnyCam shows it. A login can change
+// the camera's id, so the card is also kept by its address and channel.
+const EMBED_ID = new URLSearchParams(location.search).get('embed') || '';
+let _embedMatch = null;
+if (EMBED_ID) document.documentElement.classList.add('embed');
+
+function embedFilter(list) {
+  if (!EMBED_ID) return list;
+  const hit = list.find(c => c.id === EMBED_ID);
+  if (hit) _embedMatch = {ip: hit.ip, channel: String(hit.channel || '')};
+  return list.filter(c => c.id === EMBED_ID
+    || (_embedMatch && c.ip === _embedMatch.ip && String(c.channel || '') === _embedMatch.channel));
+}
+
 /* ── View switching ────────────────────────────────────────────────────────── */
 function switchView(v) {
   document.querySelectorAll('.view').forEach(el => el.classList.remove('active'));
@@ -143,7 +158,7 @@ async function pollScan() {
 
 async function loadCameras() {
   try {
-    cameras = await (await fetch(BASE + '/api/cameras')).json();
+    cameras = embedFilter(await (await fetch(BASE + '/api/cameras')).json());
     await syncMotion(false);   // 2.6.5: cards start with the server's motion state
     renderGrid();
   } catch(e) {
@@ -4823,10 +4838,37 @@ function jsArg(s) {
   return esc(JSON.stringify(String(s)));
 }
 
+/* ── Home Assistant restart (4.4.0, D10) ───────────────────────────────────── */
+// AnyCam copies its integration into Home Assistant, which loads it at its next
+// restart. The bar asks; Home Assistant restarts only on this button
+// (CrystalHeeler, 2026-12-06).
+async function haStatusCheck() {
+  if (EMBED_ID) return;
+  try {
+    const d = await (await fetch(BASE + '/api/ha-status')).json();
+    document.getElementById('ha-restart-bar').style.display = d.restart_needed ? '' : 'none';
+  } catch (_) {}
+}
+
+async function haRestart() {
+  if (!confirm('Restart Home Assistant now? Automations and dashboards stop for about a minute.')) return;
+  const btn = document.getElementById('ha-restart-btn');
+  btn.disabled = true;
+  try {
+    const r = await fetch(BASE + '/api/ha-restart', {method: 'POST'});
+    if (!r.ok) throw new Error(r.status);
+    showToast('Home Assistant is restarting');
+  } catch (e) {
+    btn.disabled = false;
+    showToast('Restart failed: ' + (e.message || e), true);
+  }
+}
+
 /* ── Init ──────────────────────────────────────────────────────────────────── */
 (async () => {
   _liveModeShow();                          // 4.1.2 (C35): this device's live mode
   await loadCameras();
+  haStatusCheck();
   const s = await (await fetch(BASE + '/api/scan/status')).json();
   if (s.running) {
     document.getElementById('scan-btn').disabled = true;

@@ -40,6 +40,12 @@ def build_html() -> str:
     # CSS uses {{ }} for literal braces in Python f-string
     css = f"""\
 *,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
+/* 4.4.0 (D10): one card alone, inside the AnyCam card on a Home Assistant dashboard */
+html.embed header,html.embed #status-bar,html.embed #ha-restart-bar{{display:none!important}}
+html.embed #cam-grid{{grid-template-columns:1fr!important;padding:0!important}}
+#ha-restart-bar{{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 14px;
+  background:var(--surface2);border-bottom:1px solid var(--border);font-size:.85rem}}
+#ha-restart-bar span{{flex:1 1 220px;min-width:0}}
 :root{{
   --bg:#111318;--surface:#1e2029;--surface2:#272a35;--border:#2e3140;
   --primary:#5b8af5;--primary-dim:#3a5dbf;--green:#4caf7d;--yellow:#f5b942;
@@ -442,6 +448,11 @@ header h1{{cursor:pointer}}
   <button class="btn btn-secondary" id="storage-btn"  onclick="switchView('storage')">&#x1F4BE; Storage</button>
 
 </header>
+
+<div id="ha-restart-bar" style="display:none">
+  <span>Restart Home Assistant to add AnyCam's cameras to Home Assistant.</span>
+  <button class="btn btn-primary btn-sm" id="ha-restart-btn" onclick="haRestart()">Restart Home Assistant</button>
+</div>
 
 <div id="status-bar">
   <button class="btn btn-sm status-back" id="status-back" onclick="switchView('cameras')" style="display:none">&#x2190; Back to Cameras</button>
