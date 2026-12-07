@@ -45,6 +45,24 @@ def parse_ip_addr_json(text: str) -> list[tuple[str, str]]:
     return pairs
 
 
+# 4.3.2 (B101): the add-on runs on the host network, so its web server is on
+# every network the Pi has. Only Home Assistant's ingress proxy (the
+# Supervisor, always 172.30.32.2) and programs on the Pi itself may use it;
+# Home Assistant's login protects only the ingress path.
+INGRESS_PROXY = ipaddress.ip_address("172.30.32.2")
+
+
+def is_allowed_client(remote: str | None) -> bool:
+    """True for Home Assistant's ingress proxy and for the Pi itself (loopback)."""
+    try:
+        ip = ipaddress.ip_address((remote or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip == INGRESS_PROXY
+
+
 def is_private_address(addr: str) -> bool:
     """A private, reachable unicast address: no loopback, link-local or public one."""
     try:
