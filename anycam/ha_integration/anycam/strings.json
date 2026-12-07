@@ -1,0 +1,8 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "AnyCam is already set up.",
+      "discovery_only": "AnyCam adds itself when the AnyCam add-on runs. Nothing to enter here."
+    }
+  }
+}

@@ -1,3 +1,27 @@
+## 4.4.0
+
+AnyCam's cameras appear in Home Assistant by themselves, as cameras, sensors, a switch and events.
+
+### Changes & improvements
+
+- **Cameras in Home Assistant, with no setup.** AnyCam installs its own integration and announces itself. After one restart of Home Assistant, each card is a device with a camera entity. The camera keeps one connection: Home Assistant plays AnyCam's copy of the stream.
+- **One Restart button.** AnyCam's page shows a bar with **Restart Home Assistant** when Home Assistant must load the integration. AnyCam never restarts Home Assistant by itself.
+- **Logins from the dashboard.** The new AnyCam camera card shows AnyCam's own login prompt for a camera with no login. This works for administrators.
+- **Sensors, a switch and events for automations.** Each camera has motion, zone motion, recording, online and logged-in sensors, a **Record on motion** switch, and an event entity: motion started, recording saved (with the clip's media address), camera offline.
+- **One name in both places.** A rename in AnyCam renames the device in Home Assistant, and a rename in Home Assistant renames the card. Entity IDs do not change.
+- **Reolink battery cameras behind a Home Hub or NVR** get the long wake-up timeout when AnyCam looks for their streams.
+
+### Bugs fixed
+
+- **The long Reolink timeout never ran.** No brand entry carried its type.
+
+### Known issues
+
+- **AnyCam can write to Home Assistant's configuration folder.** It changes only `custom_components/anycam`.
+- **The integration stays after AnyCam is removed.** Delete `custom_components/anycam` to remove it.
+- **Online is known only while AnyCam watches or shows the camera.** Otherwise the sensor is unknown.
+- **The storage limits are of the whole disk.** On Home Assistant OS that disk also holds Home Assistant and its backups.
+
 ## 4.3.2
 
 AnyCam's page opens only through Home Assistant, and recordings come back faster after a DVR outage.

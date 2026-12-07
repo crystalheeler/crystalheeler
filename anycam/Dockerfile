@@ -170,7 +170,9 @@ COPY anycam_go2rtc.py anycam_host.py anycam_motion.py /
 COPY anycam_page.py anycam_probe.py anycam_scan.py /
 COPY anycam_snap.py anycam_storage.py anycam_mjpeg.py anycam_zones.py /
 COPY anycam_upload.py anycam_gate.py anycam_backup.py anycam_objects.py /
-COPY anycam_net.py anycam_disk.py /
+COPY anycam_net.py anycam_disk.py anycam_ha.py /
+# 4.4.0 (D10, D11): the Home Assistant integration AnyCam copies into custom_components
+COPY ha_integration/anycam /ha_integration/anycam
 # 3.8.2 (B65): go2rtc runs the connection gate as its ffmpeg program.
 RUN chmod 755 /anycam_gate.py
 COPY www/video-rtc.js /www/video-rtc.js

@@ -1955,6 +1955,17 @@ CAMERA_DB: list[dict] = [
                   "offset=-1). Use api.cgi?cmd=GetChannelstatus to query "
                   "populated channels. Same RTSP format as Reolink IP cameras "
                   "(single camera = ch=01 only)."),
+        # 4.4.0 (B59): battery cameras behind a Home Hub or NVR wake in about
+        # 20 s and stop after a 5-minute preview. The long RTSP timeout
+        # (find_rtsp_path, session_time_cap) was meant for them, but no brand
+        # entry carried the type, so it never ran.
+        "throttle_type":            "session_time_cap",
+        "throttle_type_confidence": "MED",
+        "throttle_amount":          "about 20 s to wake; 5-minute preview cap",
+        "throttle_amount_confidence": "MED",
+        "throttle_notes": ("Battery Wi-Fi cameras on a Home Hub or NVR sleep; the first "
+                           "RTSP answer takes about 20 s, and the preview stops after 5 min."),
+        "throttle_notes_confidence": "MED",
         "streaming_recipe": {
             "type": "channel_iterate",
             "path_template": "/Preview_{ch:02d}_{st}",
