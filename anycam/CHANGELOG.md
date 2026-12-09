@@ -1,3 +1,22 @@
+## 4.4.2
+
+A camera removed from AnyCam no longer leaves an "Entity not found" box on Home Assistant dashboards.
+
+### Changes & improvements
+
+- **The AnyCam card hides itself when its camera is removed.** The dashboard shows no box and no gap. In the dashboard's edit mode (the pencil) the card shows a note, so you can delete it. If the camera comes back, the card shows it again.
+- **Home Assistant asks for one restart** after this update, to load the new card.
+
+### Bugs fixed
+
+- **"Entity not found" boxes** for AnyCam cards whose camera was removed.
+
+### Known issues
+
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+- **The integration stays after AnyCam is removed.** Delete `custom_components/anycam` to remove it.
+
 ## 4.4.1
 
 Home Assistant gets real still pictures from AnyCam's cameras, and the Restart button no longer turns AnyCam's icon red.
