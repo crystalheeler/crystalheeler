@@ -1,3 +1,22 @@
+## 4.4.3
+
+The Scans menu fits a phone, and a removed card no longer comes back when its camera is gone.
+
+### Changes & improvements
+
+- **Scans menu on a phone.** Host names sit under their address, the scan buttons share the width, and Rescan Entire System has its own row.
+
+### Bugs fixed
+
+- **A removed card came back on every rescan.** A rescan now gives a removed card back only if the scan found the card's port open, not just its address.
+- **Host names wrapped untidily** and the address box's example was cut off on a phone.
+
+### Known issues
+
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+- **The integration stays after AnyCam is removed.** Delete `custom_components/anycam` to remove it.
+
 ## 4.4.2
 
 A camera removed from AnyCam no longer leaves an "Entity not found" box on Home Assistant dashboards.

@@ -783,8 +783,9 @@ async def _probe_broad_hosts(broad_results: list[dict], saved: dict, loop,
             break
         ip, hostname = host["ip"], host.get("hostname", host["ip"])
         verdict, reason = classify_device(host)
-        if _scan_known_camera(ip, saved) or _scan_restore_removed(ip, saved):
-            continue            # 3.7.5-rc2.0 (B53)
+        if (_scan_known_camera(ip, saved)
+                or _scan_restore_removed(ip, saved, _open_port_set(host))):
+            continue            # 3.7.5-rc2.0 (B53); 4.4.3 (B107) open ports only
         for port_info in host.get("open_ports", []):
             port = port_info["port"]
             cid  = f"{ip}_{port}"
@@ -997,8 +998,40 @@ def _scan_known_camera(ip: str, saved: dict) -> dict | None:
     return None
 
 
-def _scan_restore_removed(ip: str, saved: dict) -> list[dict]:
-    """Give back the cards of removed cameras on this address, without probing."""
+def _open_port_set(host: dict) -> set[int]:
+    """The port numbers nmap found open on one scanned host."""
+    out = set()
+    for p in host.get("open_ports", []):
+        try:
+            out.add(int(p["port"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _removed_port_open(card: dict, open_ports: set[int] | None) -> bool:
+    """True when the scan saw the removed card's port open.
+
+    4.4.3 (B107): a live host is not a live camera. The Pi always answers, so
+    a stopped add-on's card came back on every rescan. open_ports None means
+    the device itself answered a camera discovery (ONVIF), and a card with no
+    port (an appliance card) has nothing to check.
+    """
+    if open_ports is None:
+        return True
+    try:
+        port = int(card.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    return port <= 0 or port in open_ports
+
+
+def _scan_restore_removed(ip: str, saved: dict,
+                          open_ports: set[int] | None = None) -> list[dict]:
+    """Give back the cards of removed cameras on this address, without probing.
+
+    Only a card whose port this scan saw open comes back (B107).
+    """
     rem = [c for c in REMOVED_CAMERAS.values() if c.get("ip") == ip]
     if not rem:
         return []
@@ -1010,6 +1043,10 @@ def _scan_restore_removed(ip: str, saved: dict) -> list[dict]:
         return []
     out = []
     for c in rem:
+        if not _removed_port_open(c, open_ports):
+            log.info(f"  {ip}: removed camera '{c.get('name', ip)}' — port {c.get('port')} "
+                     f"closed, card not given back")
+            continue
         card = json.loads(json.dumps(c))
         _publish_scan_card(card)
         out.append(card)
@@ -1819,7 +1856,7 @@ async def run_scan() -> None:
                 log.info(f"  {ip}: known camera '{known.get('name', ip)}' — not probed "
                          f"(remove its card to scan it again)")
                 continue
-            restored = _scan_restore_removed(ip, saved)
+            restored = _scan_restore_removed(ip, saved, _open_port_set(host))
             if restored:
                 log.info(f"  {ip}: removed camera '{restored[0].get('name', ip)}' — card given back "
                          f"from its kept details, not probed")
