@@ -1,7 +1,8 @@
 #!/usr/bin/with-contenv bashio
 
 # Ingress wiring (was the only thing here before 2.4.0-rc3.1).
-export INGRESS_PATH=$(bashio::addon.ingress_entry)
+# 4.4.1: bashio::app.* replaces bashio::addon.* (the old name logs a deprecation warning)
+export INGRESS_PATH=$(bashio::app.ingress_entry)
 export INGRESS_PORT=8099
 
 # 2.4.0-rc3.1: read every user-configurable option from /data/options.json

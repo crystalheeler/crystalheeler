@@ -33,7 +33,6 @@ import secrets
 import shutil
 import time
 from pathlib import Path
-from urllib.parse import quote
 
 from aiohttp import web, WSMsgType
 
@@ -47,6 +46,7 @@ log = logging.getLogger("anycam")
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = (
     'CAMERAS', 'DATA_DIR', 'INGRESS_PATH', 'PORT', '_SNAP', '_cards_in_order', 'save_cameras',
+    'build_authenticated_url',
 )
 
 DOMAIN = "anycam"
@@ -58,6 +58,8 @@ PUSH_S = 1.0                 # the state is compared and sent this often
 ONLINE_WINDOW_S = 120.0      # a picture this recent means the camera is online
 SNAP_FRESH_S = 10.0          # a card picture this recent is good for Home Assistant
 MOTION_SHOW_S = 5.0          # the motion sensor stays on this long after the last motion
+PICTURE_KEEP_S = 5.0         # a picture made for Home Assistant is reused this long
+PICTURE_TIMEOUT_S = 15.0     # ffmpeg's limit for one picture
 NOTICE_AFTER_S = 120.0       # no integration by then: ask for a restart
 NOTICE_ID = "anycam_restart"
 NOTICE_TEXT = ("Restart Home Assistant to add AnyCam's cameras to Home Assistant. "
@@ -68,6 +70,8 @@ _HA: dict = {"token": "", "installed": "none", "bundled": "", "loaded": None,
              "restart_needed": False, "noticed": False, "started": 0.0,
              "clients": set(), "last": None, "online": {}}
 _PICTURES: dict = {}         # (text lines) -> placeholder JPEG
+_MADE: dict = {}             # camera id -> (monotonic time, JPEG) made for Home Assistant
+_MAKING: dict = {}           # camera id -> asyncio.Lock
 
 
 # ── The token and the integration files ──────────────────────────────────────
@@ -260,10 +264,24 @@ def _integration_seen(version: str | None) -> None:
         _HA["restart_needed"] = True
 
 
+async def _ha_call(path: str, payload: dict) -> bool:
+    """POST to Home Assistant's API; False when it does not answer.
+
+    4.4.1: Home Assistant drops the connection while it restarts; the error went
+    unhandled and turned AnyCam's icon red after every Restart press.
+    """
+    import aiohttp
+    try:
+        await anycam_motion._ha_api("POST", path, payload)
+        return True
+    except (aiohttp.ClientError, asyncio.TimeoutError) as ex:
+        log.info(f"Home Assistant: {path} gave no answer ({type(ex).__name__})")
+        return False
+
+
 async def _dismiss_notice() -> None:
     _HA["noticed"] = False
-    await anycam_motion._ha_api("POST", "services/persistent_notification/dismiss",
-                                {"notification_id": NOTICE_ID})
+    await _ha_call("services/persistent_notification/dismiss", {"notification_id": NOTICE_ID})
 
 
 async def _notice_later() -> None:
@@ -275,9 +293,8 @@ async def _notice_later() -> None:
     _HA["noticed"] = True
     log.info("Home Assistant: AnyCam's integration is not running yet — "
              "a restart of Home Assistant adds the cameras")
-    await anycam_motion._ha_api("POST", "services/persistent_notification/create",
-                                {"notification_id": NOTICE_ID, "title": "AnyCam",
-                                 "message": NOTICE_TEXT})
+    await _ha_call("services/persistent_notification/create",
+                   {"notification_id": NOTICE_ID, "title": "AnyCam", "message": NOTICE_TEXT})
 
 
 async def _discovery() -> None:
@@ -346,17 +363,60 @@ def placeholder_jpeg(lines: tuple[str, ...]) -> bytes:
     return _PICTURES[lines]
 
 
-async def _go2rtc_frame(relay_url: str) -> bytes | None:
-    name = relay_url.rsplit("/", 1)[-1]
+def picture_source(cam: dict) -> str | None:
+    """The stream a Home Assistant picture is made from: the smallest, else the main.
+
+    4.4.1: go2rtc's frame.jpeg gave no picture from the DVR's 4K H.265 main
+    streams (test system B, 2026-12-08: "No picture right now" on every card).
+    A frame of the sub-stream costs the Pi little (B98 does the same for cards).
+    """
+    sub = anycam_go2rtc._card_snap_stream(cam)
+    if sub and sub.get("url"):
+        return build_authenticated_url(cam, url=sub["url"]) or None
+    return anycam_motion._motion_record_source(cam)
+
+
+async def _one_frame(url: str) -> bytes | None:
+    """One JPEG, 640 wide, from an RTSP address (AnyCam's go2rtc relay)."""
     try:
-        async with anycam_go2rtc._go2rtc_session() as s:
-            async with s.get(anycam_go2rtc._go2rtc_api_url(f"/api/frame.jpeg?src={quote(name)}"),
-                             timeout=15) as r:
-                if r.status == 200:
-                    return await r.read()
-    except (OSError, asyncio.TimeoutError) as ex:
-        log.debug(f"Home Assistant: go2rtc picture failed: {ex}")
-    return None
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp",
+            "-timeout", "8000000", "-i", url, "-frames:v", "1", "-vf", "scale=640:-2",
+            "-f", "image2", "-c:v", "mjpeg", "-q:v", "5", "pipe:1",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+    except OSError as ex:
+        log.debug(f"Home Assistant: picture ffmpeg did not start: {ex}")
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), PICTURE_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    return out if out[:2] == b"\xff\xd8" else None
+
+
+async def made_picture(camera_id: str, cam: dict) -> bytes | None:
+    """A picture from AnyCam's relay, one ffmpeg at a time per camera, kept 5 s."""
+    hit = _MADE.get(camera_id)
+    if hit and time.monotonic() - hit[0] < PICTURE_KEEP_S:
+        return hit[1]
+    lock = _MAKING.setdefault(camera_id, asyncio.Lock())
+    async with lock:
+        hit = _MADE.get(camera_id)
+        if hit and time.monotonic() - hit[0] < PICTURE_KEEP_S:
+            return hit[1]
+        src = picture_source(cam)
+        relay = await anycam_go2rtc._go2rtc_relay(camera_id, src) if src else None
+        if not (relay and anycam_go2rtc._go2rtc_relayed(relay)):
+            return None
+        jpeg = await _one_frame(relay)
+        if jpeg:
+            _MADE[camera_id] = (time.monotonic(), jpeg)
+        else:
+            log.debug(f"Home Assistant: no picture from {camera_id}'s relay")
+        return jpeg
 
 
 async def camera_jpeg(camera_id: str) -> bytes:
@@ -367,8 +427,7 @@ async def camera_jpeg(camera_id: str) -> bytes:
     snap = _SNAP.get(camera_id) or {}
     if snap.get("frame") and time.monotonic() - (snap.get("frame_time") or 0) < SNAP_FRESH_S:
         return snap["frame"]
-    relay = await stream_url(camera_id)
-    if relay and (frame := await _go2rtc_frame(relay)):
+    if frame := await made_picture(camera_id, cam):
         return frame
     return placeholder_jpeg((name, "No picture right now"))
 
@@ -480,7 +539,8 @@ async def api_ha_restart(request: web.Request) -> web.Response:
     if not _HA["restart_needed"]:
         return web.json_response({"ok": False, "reason": "no restart is needed"}, status=409)
     log.info("Home Assistant: restart requested from AnyCam's page")
-    await anycam_motion._ha_api("POST", "services/homeassistant/restart", {})
+    # No answer is normal here: Home Assistant closes the connection as it restarts
+    await _ha_call("services/homeassistant/restart", {})
     return web.json_response({"ok": True})
 
 

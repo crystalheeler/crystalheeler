@@ -1914,12 +1914,18 @@ async def handle_snapshot(request: web.Request) -> web.Response:
     )
 
 
+STATUS_WINDOW_S = 3600.0      # 4.4.1: the icon shows errors and warnings of the last hour
+
+
 async def api_logs(request: web.Request) -> web.Response:
     """GET /api/logs?since=T — recent warning/error entries from the in-memory buffer.
     Used by the JS status dot to determine system health color (green/amber/red)."""
     since   = float(request.rel_url.query.get("since", 0))
     entries = [e for e in _LOG_BUFFER if e["t"] > since]
-    recent  = _LOG_BUFFER[-50:]
+    # 4.4.1: only the last hour colours the icon. One error stayed in the last 50
+    # entries for days and kept the icon red (test systems A and B, 2026-12-08).
+    cutoff  = time.time() - STATUS_WINDOW_S
+    recent  = [e for e in _LOG_BUFFER[-50:] if e["t"] >= cutoff]
     has_err = any(e["level"] == "error"   for e in recent)
     has_wrn = any(e["level"] == "warning" for e in recent)
     status  = "error" if has_err else ("warning" if has_wrn else "ok")
