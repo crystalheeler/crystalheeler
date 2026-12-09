@@ -1,3 +1,23 @@
+## 4.4.1
+
+Home Assistant gets real still pictures from AnyCam's cameras, and the Restart button no longer turns AnyCam's icon red.
+
+### Changes & improvements
+
+- **The status icon shows the last hour.** An old error no longer keeps the icon red for days.
+
+### Bugs fixed
+
+- **Home Assistant showed "No picture right now" for every camera.** Pictures now come from one frame of the camera's smaller stream, through AnyCam's own copy of it.
+- **The Restart button logged an error and turned the icon red.** Home Assistant closes the connection as it restarts; AnyCam now expects that.
+- **A deprecation warning at every start.** The add-on reads its ingress path with bashio's new name.
+
+### Known issues
+
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+- **The integration stays after AnyCam is removed.** Delete `custom_components/anycam` to remove it.
+- **The storage limits are of the whole disk.** On Home Assistant OS that disk also holds Home Assistant and its backups.
+
 ## 4.4.0
 
 AnyCam's cameras appear in Home Assistant by themselves, as cameras, sensors, a switch and events.
