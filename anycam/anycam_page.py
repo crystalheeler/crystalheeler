@@ -147,8 +147,11 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
          cursor:pointer;font-size:.82rem}}
 .arp-row:hover{{background:var(--surface2)}}
 .arp-row input{{accent-color:var(--primary);cursor:pointer;flex-shrink:0}}
-.arp-ip{{font-family:monospace;font-weight:600;color:var(--primary)}}
-.arp-host{{color:var(--text-dim)}}
+/* 4.4.3 (B106): the address stays on one line; a long host name wraps under itself */
+.arp-ip{{font-family:monospace;font-weight:600;color:var(--primary);white-space:nowrap;flex-shrink:0}}
+.arp-row .arp-ip{{min-width:15ch}}
+.arp-host{{color:var(--text-dim);flex:1;min-width:0;overflow-wrap:anywhere}}
+.arp-host::before{{content:"\\2014\\00a0"}}
 .id-section{{margin:0 12px 8px;border:1px solid var(--border);border-radius:8px;overflow:hidden}}
 .id-table{{width:100%;border-collapse:collapse;font-size:.74rem}}
 .id-table td{{padding:4px 10px;border-top:1px solid var(--border);vertical-align:top}}
@@ -177,6 +180,22 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
                   border-radius:8px;padding:7px 12px;font-size:.88rem;outline:none;
                   flex:1;min-width:200px;max-width:400px}}
 .pscan-top input:focus{{border-color:var(--primary)}}
+/* 4.4.3 (B106): on a phone the scan buttons share the width, and the network
+   rescan sits on its own row under a line, its box next to the button */
+@media (max-width:600px){{
+  #pscan-view{{padding:12px}}
+  .arp-row{{display:grid;grid-template-columns:auto 1fr;column-gap:8px;row-gap:0;padding:4px}}
+  .arp-row .arp-ip{{min-width:0}}
+  .arp-host{{grid-column:2;font-size:.74rem}}
+  .arp-host::before{{content:none}}
+  .pscan-top input{{min-width:0;max-width:none}}
+  .pscan-actions{{flex-direction:column;align-items:stretch}}
+  .pscan-ctl .btn{{flex:1 1 0;min-width:0;white-space:normal}}
+  .pscan-rescan{{margin-left:0;border-top:1px solid var(--border);padding-top:12px}}
+  .pscan-rescan .btn{{flex:1 1 11rem;min-width:0;white-space:normal}}
+  #status-bar{{padding:6px 12px}}
+  #status-bar .progress-track{{flex:1 1 100px;max-width:none}}
+}}
 #pscan-msg{{font-size:.78rem;color:var(--text-dim);padding:2px 0;line-height:1.5}}
 .live-ports-box{{background:var(--surface);border:1px solid var(--border);
                border-radius:8px;padding:10px 12px;max-height:220px;overflow-y:auto;
@@ -493,7 +512,7 @@ header h1{{cursor:pointer}}
   </div>
   <!-- Manual IP input -->
   <div class="pscan-top">
-    <input type="text" id="pscan-ip" placeholder="Or enter an IP address manually (e.g. 192.168.50.100)"
+    <input type="text" id="pscan-ip" placeholder="Or type an IP, e.g. 192.168.50.100"
            oninput="psUpdateButtons()" onkeydown="if(event.key==='Enter'&&!document.getElementById('ps-deeper').disabled)startPortScan('deeper')"/>
   </div>
   <div id="pscan-msg" style="padding:6px 2px;font-size:.8rem;color:var(--text-dim)">Select hosts above and/or enter an IP, then choose a scan below.<br><small style="opacity:.7">Note: navigating away will not cancel an in-progress scan.</small></div>

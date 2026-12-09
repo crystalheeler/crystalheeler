@@ -4568,7 +4568,7 @@ function renderArpList() {
           + checked + ' onchange="onCbChange(this)"> '
           + '<span class="arp-ip">' + h.ip + '</span>'
           + (h.hostname && h.hostname !== h.ip
-              ? '<span class="arp-host"> — ' + esc(h.hostname) + '</span>' : '')
+              ? '<span class="arp-host">' + esc(h.hostname) + '</span>' : '')
           + '</label>';
       }).join('');
   psUpdateButtons();
