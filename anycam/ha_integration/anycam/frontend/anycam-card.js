@@ -5,6 +5,11 @@
  * prompt, through Home Assistant's ingress (CrystalHeeler, 2026-12-06: the
  * dashboard shows the login prompt as AnyCam does). Ingress is open to
  * administrators only; other users see the camera's picture.
+ *
+ * A camera removed from AnyCam (B105, 4.4.2): the card hides itself, with no
+ * warning box, through the dashboard's own visibility rule. In the dashboard's
+ * edit mode it shows a note, so the card can be deleted. A camera that comes
+ * back shows again.
  */
 const ANYCAM_INGRESS_REFRESH_MS = 60000;
 const ANYCAM_LOGIN_HEIGHT = "min(460px, calc(100dvh - 120px))";
@@ -16,9 +21,31 @@ class AnyCamCard extends HTMLElement {
     this._mode = null;
   }
 
+  // The dashboard sets both while it is in edit mode (hui-card: preview, editMode)
+  set preview(on) { this._setPreview(on); }
+  get preview() { return !!this._preview; }
+  set editMode(on) { this._setPreview(on); }
+  get editMode() { return !!this._preview; }
+
+  _setPreview(on) {
+    if (!!on === !!this._preview) return;
+    this._preview = !!on;
+    this._mode = null;
+    if (this._hass) this.hass = this._hass;
+  }
+
   set hass(hass) {
     this._hass = hass;
     const st = hass.states[this._config.entity];
+    if (!st) {
+      const gone = this._preview ? "gone:edit" : "gone";
+      if (gone !== this._mode) {
+        this._mode = gone;
+        this._renderGone();
+      }
+      return;
+    }
+    this._setHidden(false);
     const admin = !!(hass.user && hass.user.is_admin);
     const login = !!(st && st.attributes.logged_in === false && admin && st.attributes.ingress_path);
     const mode = login ? "login:" + st.attributes.anycam_id : "live";
@@ -27,6 +54,32 @@ class AnyCamCard extends HTMLElement {
       this._render(st);
     }
     if (this._inner) this._inner.hass = hass;
+  }
+
+  _setHidden(hide) {
+    if (this.hidden === hide) return;
+    this.hidden = hide;
+    // hui-card listens for this and hides its own box, so no gap is left
+    this.dispatchEvent(new CustomEvent("card-visibility-changed",
+                                       {detail: {value: !hide}, bubbles: true, composed: true}));
+  }
+
+  _renderGone() {
+    this._stopIngress();
+    this._inner = null;
+    this.innerHTML = "";
+    if (this._mode !== "gone:edit") {
+      this._setHidden(true);
+      return;
+    }
+    this._setHidden(false);
+    const card = document.createElement("ha-card");
+    const note = document.createElement("div");
+    note.style.cssText = "padding:16px;color:var(--secondary-text-color)";
+    note.textContent = "This AnyCam camera was removed (" + this._config.entity + "). "
+      + "Delete this card, or add the camera back in AnyCam. It is hidden outside edit mode.";
+    card.appendChild(note);
+    this.appendChild(card);
   }
 
   async _render(st) {
