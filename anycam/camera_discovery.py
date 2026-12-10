@@ -284,7 +284,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.4.5"  # must match config.yaml
+CURRENT_VERSION = "4.4.6"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -903,6 +903,24 @@ def save_removed() -> None:
     REMOVED_FILE.write_text(json.dumps(list(REMOVED_CAMERAS.values()), indent=2))
 
 
+def _had_login(cam: dict) -> bool:
+    """4.4.6 (B109): did this camera need a user name or password?
+
+    A saved login that is not empty, or a stream address with a login in it.
+    A blank login (Connect with empty fields) does not count.
+    """
+    tok = cam.get("credentials")
+    if tok:
+        try:
+            if any(decrypt_creds(tok)):
+                return True
+        except Exception:           # unreadable: assume it had one
+            return True
+    urls = [cam.get("stream_url"), cam.get("sub_stream_url")]
+    urls += [p.get("url") for p in cam.get("stream_profiles") or [] if isinstance(p, dict)]
+    return any(u and _strip_creds(u) != u for u in urls)
+
+
 def _remember_removed(cam: dict) -> None:
     """Keep a removed camera's details, without its password, for the next scan."""
     keep = {k: v for k, v in cam.items()
@@ -915,8 +933,12 @@ def _remember_removed(cam: dict) -> None:
     for prof in keep.get("stream_profiles") or []:
         if isinstance(prof, dict) and prof.get("url"):
             prof["url"] = _strip_creds(prof["url"])
-    keep.update(status="needs_credentials", requires_credentials=True, credentials=None,
-                user_saved=False, remembered=True)
+    # 4.4.6 (B109): only a camera that had a password comes back asking for one.
+    # Before, an open stream (no login, e.g. an ESP32 camera board) came back
+    # from a rescan as "Credentials required".
+    if _had_login(cam) or cam.get("status") != "ready":
+        keep.update(status="needs_credentials", requires_credentials=True)
+    keep.update(credentials=None, user_saved=False, remembered=True)
     REMOVED_CAMERAS[keep["id"]] = keep
     save_removed()
 
