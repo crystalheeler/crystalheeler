@@ -4,5 +4,21 @@
       "already_configured": "AnyCam is already set up.",
       "discovery_only": "AnyCam adds itself when the AnyCam add-on runs. Nothing to enter here."
     }
+  },
+  "issues": {
+    "addon_removed": {
+      "title": "AnyCam is uninstalled",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remove AnyCam's integration",
+            "description": "AnyCam is no longer installed, but its integration is still in Home Assistant.\n\nSubmit to remove the AnyCam integration with its devices and entities, and its files in `custom_components/anycam`. Then restart Home Assistant.\n\nDashboard cards that show AnyCam cameras stay; delete them yourself. Installing AnyCam again adds everything back."
+          }
+        },
+        "abort": {
+          "addon_back": "AnyCam is installed again. Nothing was removed."
+        }
+      }
+    }
   }
 }

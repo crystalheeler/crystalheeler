@@ -1,3 +1,19 @@
+## 4.4.4
+
+When AnyCam is uninstalled, Home Assistant offers to remove its integration too.
+
+### Changes & improvements
+
+- **One press removes the integration after AnyCam is uninstalled.** Home Assistant gives an app no uninstall step, so AnyCam's integration checks for itself: while AnyCam does not answer, it asks Home Assistant every 5 minutes whether AnyCam is still installed. Once AnyCam is gone, **Settings → Repairs** shows "AnyCam is uninstalled". Submit its fix to remove the integration with its devices and entities, and its files in `custom_components/anycam`. Then restart Home Assistant.
+- **Nothing is removed by itself.** A stopped AnyCam, an update or a Home Assistant without the Supervisor never raises the repair. If AnyCam is installed again before the press, the fix stops and removes nothing.
+- **Home Assistant asks for one restart** after this update, to load the new integration (1.0.2).
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after the fix. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.4.3
 
 The Scans menu fits a phone, and a removed card no longer comes back when its camera is gone.
