@@ -1,7 +1,7 @@
 """Constants for the AnyCam integration (AnyCam 4.4.0, D10 and D11)."""
 
 DOMAIN = "anycam"
-VERSION = "1.0.1"                       # keep equal to manifest.json
+VERSION = "1.0.2"                       # keep equal to manifest.json
 INTEGRATION_HEADER = "X-AnyCam-Integration"
 CARD_URL = "/anycam_static/anycam-card.js"
 EVENT_TYPES = ["motion_started", "recording_saved", "camera_offline"]

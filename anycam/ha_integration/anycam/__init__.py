@@ -20,6 +20,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
+from . import cleanup
 from .const import CARD_URL, DOMAIN, VERSION, signal_state
 from .hub import AnyCamHub
 
@@ -32,7 +33,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await hub.async_fetch_state()
     except (aiohttp.ClientError, asyncio.TimeoutError) as ex:
+        # 4.4.4: an uninstalled AnyCam raises a Repairs issue that removes the integration
+        if await cleanup.async_check(hass) is False:
+            raise ConfigEntryNotReady("AnyCam is not installed; see Settings > Repairs") from ex
         raise ConfigEntryNotReady(f"AnyCam does not answer: {ex}") from ex
+    cleanup.clear_issue(hass)             # AnyCam answers, so it is installed
     entry.runtime_data = hub
     await _register_card(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -54,6 +59,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, entity_updated))
     sync_devices(hass, entry, hub)
     hub.start()
+    cleanup.start_watch(hass, entry, lambda: hub.connected)
     return True
 
 
