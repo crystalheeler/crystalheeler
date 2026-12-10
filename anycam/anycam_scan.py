@@ -170,6 +170,28 @@ def get_local_ip() -> str | None:
     return _own_ipv4() or anycam_net.first_private_ipv4()
 
 
+# 4.4.7 (B110): pause before quiet hosts are checked again (ESP32 boards
+# recovered in under 5 s in testing; tests set this to 0).
+RECHECK_PAUSE_S = 3.0
+
+
+def _known_camera_ips(subnet: str) -> set[str]:
+    """4.4.7 (B110): addresses of cameras with a card or a kept removed card, in this subnet."""
+    try:
+        net = ipaddress.ip_network(subnet, strict=False)
+    except ValueError:
+        return set()
+    out = set()
+    for c in list(CAMERAS.values()) + list(REMOVED_CAMERAS.values()):
+        ip = c.get("ip") if isinstance(c, dict) else None
+        try:
+            if ip and ipaddress.ip_address(ip) in net:
+                out.add(ip)
+        except ValueError:
+            pass
+    return out
+
+
 def discover_live_hosts(subnet: str) -> set[str]:
     """
     Stage 1a: ARP ping scan to find live hosts without triggering port scan
@@ -181,24 +203,33 @@ def discover_live_hosts(subnet: str) -> set[str]:
     log.info(f"ARP ping scan: {subnet}")
     live = set()
     LIVE_HOST_MACS.clear()
-    try:
-        r = subprocess.run(
-            ["nmap", "-sn", "-PR", "-T4", "--host-timeout", "8s", "-oX", "-", subnet],
-            capture_output=True, text=True, timeout=60,
-        )
-        root = ET.fromstring(r.stdout)
-        for host in root.findall("host"):
-            st = host.find("status")
-            if st is not None and st.get("state") == "up":
-                addr = host.find("address[@addrtype='ipv4']")
-                if addr is not None:
-                    live.add(addr.get("addr"))
-                    mac = host.find("address[@addrtype='mac']")
-                    if mac is not None and mac.get("addr"):
-                        LIVE_HOST_MACS[addr.get("addr")] = mac.get("addr")
-        log.info(f"ARP scan: {len(live)} live host(s)")
-    except Exception as e:
-        log.warning(f"ARP scan error: {e}")
+    # 4.4.7 (B110): two sweeps, the second with longer waits, and the union is
+    # kept. A WiFi camera that dozes or is busy can miss one sweep.
+    sweeps = (
+        ["nmap", "-sn", "-PR", "-T4", "--host-timeout", "8s", "-oX", "-", subnet],
+        ["nmap", "-sn", "-PR", "-T3", "--min-rtt-timeout", "500ms", "--max-retries", "4",
+         "--host-timeout", "15s", "-oX", "-", subnet],
+    )
+    for n, cmd in enumerate(sweeps, 1):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+            root = ET.fromstring(r.stdout)
+            before = len(live)
+            for host in root.findall("host"):
+                st = host.find("status")
+                if st is not None and st.get("state") == "up":
+                    addr = host.find("address[@addrtype='ipv4']")
+                    if addr is not None:
+                        live.add(addr.get("addr"))
+                        mac = host.find("address[@addrtype='mac']")
+                        if mac is not None and mac.get("addr"):
+                            LIVE_HOST_MACS[addr.get("addr")] = mac.get("addr")
+            if n == 1:
+                log.info(f"ARP scan: {len(live)} live host(s)")
+            elif len(live) > before:
+                log.info(f"ARP scan, second sweep: {len(live) - before} more host(s)")
+        except Exception as e:
+            log.warning(f"ARP scan error: {e}")
 
     # Fallback: if ARP found very few hosts (< 3), supplement with ICMP ping scan
     if len(live) < 3:
@@ -561,10 +592,33 @@ def focused_nmap_scan(host_list: list[str]) -> list[dict]:
         )
         hosts = _parse_nmap_xml(r.stdout)
         log.info(f"Focused scan: {len(hosts)} host(s) responded")
-        return hosts
     except Exception as e:
         log.warning(f"Focused nmap: {e}")
-        return []
+        hosts = []
+    # 4.4.7 (B110): every live host with no open camera port is checked again,
+    # after a pause, with a full-handshake (connect) scan. Measured on ESP32
+    # boards: the fast scan's half-open connections fill their small queue, so
+    # 554 and 81 stop answering for a few seconds, and a board saving WiFi
+    # power can miss one ARP request. Longer waits did not help; a connect
+    # scan after a pause did. Only quiet hosts pay for the recheck.
+    seen = {h["ip"] for h in hosts}
+    quiet = [ip for ip in host_list if ip not in seen]
+    if quiet:
+        time.sleep(RECHECK_PAUSE_S)
+        try:
+            r = subprocess.run(
+                ["nmap", "-Pn", "-sT", "--open", "-p", port_list, "-T4",
+                 "--host-timeout", "30s", "-oX", "-"] + quiet,
+                capture_output=True, text=True, timeout=360,
+            )
+            more = [h for h in _parse_nmap_xml(r.stdout) if h["ip"] not in seen]
+            log.info(f"Focused scan: {len(quiet)} quiet host(s) checked again with a "
+                     f"full connect, {len(more)} answered"
+                     + (" (" + ", ".join(h["ip"] for h in more) + ")" if more else ""))
+            hosts += more
+        except Exception as e:
+            log.warning(f"Focused nmap, second pass: {e}")
+    return hosts
 
 
 def broad_nmap_scan(host_list: list[str]) -> list[dict]:
@@ -1782,6 +1836,13 @@ async def run_scan() -> None:
         all_live = {ip for ip in all_live
                     if not ip.startswith("172.")
                     and not ip.startswith("169.254.")}
+        # 4.4.7 (B110): a camera AnyCam already knows, or keeps after its card
+        # was removed, is always port-scanned, even when no sweep heard it.
+        known_missed = _known_camera_ips(subnet) - all_live - BLACKLIST - {gateway}
+        if known_missed:
+            log.info("Known camera(s) not heard by the sweep, scanned anyway: "
+                     + ", ".join(sorted(known_missed)))
+            all_live |= known_missed
         log.info(f"Live: {len(all_live)} host(s) ({len(arp_hosts)} ARP, {len(multicast_ips)} multicast)")
 
         prog.start(2)

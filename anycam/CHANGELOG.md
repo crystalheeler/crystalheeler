@@ -1,3 +1,17 @@
+## 4.4.7
+
+The scan checks quiet hosts again, so a busy or dozing camera is not missed.
+
+### Bugs fixed
+
+- **A WiFi camera could drop out of a scan.** ESP32 camera boards sometimes stop answering for a few seconds: the scan's quick half-open connections fill their small connection queue, and a board saving WiFi power can miss a network request. The camera then got no card. Now every host that showed no camera port is checked again after a short pause with a full connection, as a normal client connects. Cameras AnyCam already knows, or keeps after their card was removed, are always scanned, and the network sweep runs twice and keeps both results. Waiting longer for answers was tested and did not help, so the normal scan stays as fast as before; only quiet hosts take extra time.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.4.6
 
 A removed camera with no login comes back open.
