@@ -552,7 +552,10 @@ def focused_nmap_scan(host_list: list[str]) -> list[dict]:
              f"{len(CAMERA_RELEVANT_PORTS)} camera-relevant ports")
     try:
         r = subprocess.run(
-            ["nmap", "--open", "-p", port_list,
+            # 4.4.5 (B108): -Pn, no second host check. These hosts were found alive
+            # by the sweep; nmap's own check at -T4 dropped WiFi cameras that answer
+            # in 150-250 ms (ESP32 boards), so their ports were never scanned.
+            ["nmap", "-Pn", "--open", "-p", port_list,
              "--host-timeout", "15s", "-T4", "-oX", "-"] + host_list,
             capture_output=True, text=True, timeout=360,
         )
@@ -575,7 +578,7 @@ def broad_nmap_scan(host_list: list[str]) -> list[dict]:
     log.info(f"Broad scan (0-10000): {len(host_list)} host(s)")
     try:
         r = subprocess.run(
-            ["nmap", "-sV", "--open", "-p", "0-10000",
+            ["nmap", "-Pn", "-sV", "--open", "-p", "0-10000",     # -Pn: B108
              "--host-timeout", "90s", "-T4", "-oX", "-"] + host_list,
             capture_output=True, text=True, timeout=600,
         )

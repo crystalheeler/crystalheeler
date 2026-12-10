@@ -1,3 +1,17 @@
+## 4.4.5
+
+The scan finds cameras on WiFi that answer slowly.
+
+### Bugs fixed
+
+- **WiFi cameras were missed by the scan.** The port scan asked each host again whether it was up, with a short wait. Cameras on WiFi that answer in a quarter of a second, such as ESP32 camera boards, failed that check, and their ports were never scanned. The log said "No camera port open". The port scans now scan every host the network sweep found.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.4.4
 
 When AnyCam is uninstalled, Home Assistant offers to remove its integration too.
