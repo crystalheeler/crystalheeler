@@ -1,3 +1,17 @@
+## 4.4.6
+
+A removed camera with no login comes back open.
+
+### Bugs fixed
+
+- **A removed open camera came back asking for a login.** When you remove a card, AnyCam keeps the camera's details, without the password, so the next scan can give the card back. It marked every kept camera "Credentials required", even one whose stream needs no user name or password, such as an ESP32 camera board. The card came back locked, and you had to press Connect with empty fields. A camera that had no login now comes back ready. A camera that had a login still asks for it, because the password is not kept.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.4.5
 
 The scan finds cameras on WiFi that answer slowly.
