@@ -1,3 +1,17 @@
+## 4.6.1
+
+An MJPEG camera whose format AnyCam had not stored also plays directly.
+
+### Bugs fixed
+
+- **An ESP32 board still showed snapshots.** AnyCam clears a camera's stored format after a run of failed reads, and one board had none left, so 4.6.0 did not know to ask for MJPEG and the card fell back to snapshots made by the add-on. Now a camera with no stored format tries its own MJPEG pictures when the browser's video formats do not match, before any snapshots.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.6.0
 
 MJPEG cameras play their own stream in Enhanced View and on their cards, with nothing converted. The old JPEG engine is gone.
