@@ -1567,7 +1567,11 @@ const QUALITY_DROPPED = 0.25;       // dropped / decoded pictures in one second
 const QUALITY_SLOW = 0.4;           // under this share of the usual rate
 const QUALITY_MIN_FPS = 3;          // a slower camera is not judged by its rate
 const LIVE_BEHIND_MAX_S = 2.0;      // MSE: further behind than this jumps to live
-const LIVE_MODE = 'webrtc,mse';     // VideoRTC: WebRTC, MSE when WebRTC cannot connect
+const LIVE_MODE = 'webrtc,mse';
+// 4.6.1 (B112): with no known codec, MJPEG as the player's own last try
+function _liveModeFor(codec) {
+  return String(codec || '').trim() ? LIVE_MODE : LIVE_MODE + ',mjpeg';
+}     // VideoRTC: WebRTC, MSE when WebRTC cannot connect
 // 4.6.0 (C21): plain words; the owner found "Basic quality, converted" meaningless
 const SNAPSHOT_NOTE = " Showing the add-on's snapshots of this camera instead.";
 const _qualityMemo = {};            // camId -> {pos, wait, at}: this page's last automatic level
@@ -2137,7 +2141,10 @@ function _go2rtcMount(camId, cam, info, session, rtcOnly, q) {
   // 4.6.0 (C21): an MJPEG stream goes to the browser as pictures, not decoded on the Pi
   const lvCodec = (q && q.levels[q.pos] && q.levels[q.pos].codec) || info.codec || cam.stream_codec || '';
   const jpeg = /jpe?g/i.test(String(lvCodec));
-  el.mode  = jpeg ? 'mjpeg' : rtcOnly ? 'webrtc' : LIVE_MODE;
+  // 4.6.1 (B112): a stream whose codec AnyCam does not know (an ESP32 board
+  // whose stored codec was cleared) may be MJPEG: VideoRTC tries mjpeg when
+  // MSE says the codecs do not match.
+  el.mode  = jpeg ? 'mjpeg' : rtcOnly ? 'webrtc' : _liveModeFor(lvCodec);
   el.media = (rtcOnly || jpeg) ? 'video' : 'video,audio';    // 3.2.0 (C5): sound too; it starts muted
   _go2rtc = {
     el, camId, cam, session, rtcOnly: !!rtcOnly,
@@ -2214,7 +2221,8 @@ function _go2rtcEvent(session, kind, value) {
     });
   } else if (kind === 'error') {
     console.warn('[AnyCam] go2rtc: ' + value);
-    if (g.played) return;   // VideoRTC recovers on its own once it has played
+    // 4.6.1 (B112): MSE's "codecs not matched" started the MJPEG fallback
+    if (g.played || g.mode === 'MJPEG') return;   // VideoRTC recovers on its own once it has played
     // go2rtc prefixes errors with the mode that failed ("mse: ...",
     // "webrtc/offer: ..."). A WebRTC failure alone is normal behind a VPN
     // while MSE keeps playing, so wait until every attempted mode has
@@ -2539,7 +2547,8 @@ async function _cardLiveStart(camId) {
   el.className = 'card-live';
   // 4.6.0 (C21): an MJPEG camera's pictures go to the card as they are, not decoded on the Pi
   const camC = (typeof cameras !== 'undefined' && cameras.find(c => c.id === camId)) || {};
-  el.mode  = /jpe?g/i.test(String(info.codec || camC.stream_codec || '')) ? 'mjpeg' : LIVE_MODE;
+  const cardCodec = String(info.codec || camC.stream_codec || '');
+  el.mode  = /jpe?g/i.test(cardCodec) ? 'mjpeg' : _liveModeFor(cardCodec);   // 4.6.1 (B112)
   el.media = 'video';
   el.visibilityThreshold = 0.01;   // read once, when the player is first attached
   el.style.opacity = '0';          // not display:none: that reads as off screen
@@ -2699,6 +2708,8 @@ function _cardLiveEvent(camId, st, kind, value) {
     if (_videoHasFrame(st.el && st.el.video)) _cardLivePlayed(camId, st);
   } else if (kind === 'open') {
     st.modes = Array.isArray(value) ? value : [];
+  } else if (kind === 'mode') {
+    if (value === 'MJPEG') st.jpeg = true;                 // 4.6.1 (B112): the fallback took over
   } else if (kind === 'webrtc-diag') {
     _liveDiagReport(camId, 'card', value);                 // 3.8.2 (B62)
   } else if (kind === 'play-diag') {
@@ -2714,7 +2725,7 @@ function _cardLiveEvent(camId, st, kind, value) {
       cardLiveAttach(camId);
     });
   } else if (kind === 'error') {
-    if (st.played) return;   // VideoRTC recovers on its own once it has played
+    if (st.played || st.jpeg) return;   // VideoRTC recovers on its own once it has played
     const failed = st.modes.find(m => value.startsWith(m));
     if (!failed) { _cardLiveFail(camId, st, value || 'stream error', false); return; }
     st.errs[failed] = true;
