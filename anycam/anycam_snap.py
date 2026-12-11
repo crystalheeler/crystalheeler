@@ -27,7 +27,7 @@ from anycam_probe import (
 import anycam_focus
 from anycam_go2rtc import (
     _card_snap_stream,                                              # 4.3.1 (B98)
-    _classic_sub_stream, _go2rtc_relay, _go2rtc_relay_result, _go2rtc_relayed, _go2rtc_will_relay,
+    _go2rtc_relay, _go2rtc_relay_result, _go2rtc_relayed, _go2rtc_will_relay,
     _relay_retry_due,
     _rtsp_stuck, _rtsp_stuck_mark,
 )
@@ -36,8 +36,8 @@ log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = (
-    'ACD_ESCALATED_COOLDOWN', 'CAMERAS', 'CFG_ADAPTIVE_QUALITY', 'CFG_HW_DECODE',
-    'CFG_LOW_LATENCY', '_FOCUS_ADAPTIVE', '_HW_DECODER_CANDIDATES', '_dahua_sub_stream',
+    'ACD_ESCALATED_COOLDOWN', 'CAMERAS', 'CFG_HW_DECODE',
+    'CFG_LOW_LATENCY', '_HW_DECODER_CANDIDATES', '_dahua_sub_stream',
     '_HW_PROBED', '_HW_UNAVAILABLE', '_LOG_BUFFER', '_SNAP',
     '_THREAD_POOL', '_acd_active', '_brand_throttle_seconds', '_snap_last_access',
     '_snap_state', '_strip_creds', '_throttle_wait_if_needed', 'build_authenticated_url',
@@ -73,25 +73,11 @@ def _hw_fallback_line(line: str) -> bool:
 # The camera then decodes in software until AnyCam restarts, and
 # _hw_picture_test runs once to find which conversion gives a real picture.
 HW_FROZEN_FRAMES = 50
-# 3.7.5-rc1.0 (B51): the classic view decodes only keyframes when software
-# decoding cannot keep up. It starts so for H.265 at this width or more (the
-# Pi made about 4.5 pictures a second from a 7 a second 3840x2160 stream,
-# 2026-10-07, and pictures decoded without their reference came out grey),
-# and switches so whenever it makes less than CLASSIC_KEEP_UP of the
-# stream's rate over CLASSIC_RATE_WINDOW_S, for any codec and size.
-CLASSIC_KEYFRAMES_WIDTH = 3840
-CLASSIC_KEEP_UP = 0.8
-CLASSIC_RATE_WINDOW_S = 10.0
 _HW_FROZEN: dict[str, str] = {}              # camera_id -> hw label that froze
 _HW_TEST_RESULTS: dict[str, dict] = {}       # camera_id -> last _hw_picture_test report
 HW_TEST_PIXELS = 8 * 8 * 3                   # one 8x8 RGB picture
 HW_TEST_WORDS = ("hwaccel", "v4l2", "drm", "sand", "error", "fail", "invalid",
                  "cannot", "not supported", "impossible", "video:")   # video: the codec line
-
-
-def _classic_lagging(pictures: int, span_s: float, expected_fps: float) -> bool:
-    """3.7.5-rc1.0 (B51): True when decoding made less than CLASSIC_KEEP_UP of the stream's rate."""
-    return bool(expected_fps) and span_s > 0 and pictures / span_s < CLASSIC_KEEP_UP * expected_fps
 
 
 def _hw_frozen_step(same: int, last_len: int, frame_len: int) -> tuple[int, int, bool]:
@@ -265,87 +251,6 @@ def _http_digest_header(www_auth: str, method: str, uri: str, u: str, p: str) ->
         header += f', opaque="{opaque}"'
     return header
 
-# ── Adaptive fps state for focus/native_res mode ───────────────────────────────
-# Persists across focus sessions so the camera remembers its best stable fps.
-# Tiers ordered fastest→slowest. None = no fps limit (full native rate).
-_ADAPTIVE_FPS_MAX:       int   = 30    # start fps cap (steps down by 1 each restart)
-_ADAPTIVE_UNSTABLE_S:    float = 8.0   # run shorter than this with few frames = unstable
-_ADAPTIVE_UNSTABLE_FR:   int   = 15    # fewer frames than this = unstable
-_ADAPTIVE_RESTART_LIMIT: int   = 1     # restarts at locked tier before stepping down
-
-
-def _build_focus_ladder(camera: dict) -> list:
-    """
-    Build the ordered adaptive quality ladder for focus mode.
-    Returns list of (profile_idx, fps) tuples, best quality first.
-
-      profile_idx: index into camera["stream_profiles"] (0 = highest res)
-      fps:         None (uncapped) or int fps cap
-
-    Order is FPS-FIRST within each profile block:
-
-      profile[0] @ uncapped → profile[0] @ 30fps → ... → profile[0] @ 1fps
-      profile[1] @ uncapped → profile[1] @ 30fps → ... → profile[1] @ 1fps
-      ...
-
-    Each step-down reduces fps by 1 at the current profile. Only after
-    exhausting all fps values (down to 1fps) does the camera profile drop.
-    Switching to a lower-index profile genuinely reduces decode CPU because
-    the camera sends fewer pixels over the network.
-
-    Fake ffmpeg post-decode scaling (scale=WxH) is intentionally NOT used
-    because it does NOT reduce CPU decode pressure.
-    """
-    profiles = camera.get("stream_profiles") or []
-    if not profiles:
-        # Fallback for cameras discovered before stream_profiles was added:
-        # synthesise entries from stored stream_url / sub_stream_url.
-        profiles = [{"url": camera.get("stream_url", ""),
-                     "stream_width":  camera.get("stream_width"),
-                     "stream_height": camera.get("stream_height"),
-                     "stream_codec":  camera.get("stream_codec")}]
-        if camera.get("sub_stream_url"):
-            profiles.append({"url": camera.get("sub_stream_url", ""),
-                              "stream_width":  camera.get("sub_stream_width"),
-                              "stream_height": camera.get("sub_stream_height"),
-                              "stream_codec":  camera.get("sub_stream_codec")})
-        # 2.4.0-rc2.6: include validated locked-stream candidates as
-        # additional profile entries. These were enumerated by Deep
-        # Re-Probe and validated post-cred-auth (see api_set_credentials
-        # in rc2.6). Each one is a real working stream on this camera —
-        # the user can pick them as alternative resolutions in the
-        # focus-view dropdown. Skip entries that duplicate the main
-        # or sub URL.
-        _seen_urls = {camera.get("stream_url", ""),
-                      camera.get("sub_stream_url", "")}
-        for add in (camera.get("additional_streams") or []):
-            au = add.get("url", "")
-            if au and au not in _seen_urls:
-                profiles.append({
-                    "url": au,
-                    "stream_width":  None,
-                    "stream_height": None,
-                    "stream_codec":  None,
-                    "_locked_origin": True,  # diagnostic flag
-                })
-                _seen_urls.add(au)
-
-    # Always build the full ladder so manual Resolution/FPS controls have rungs
-    # to snap to. CFG_ADAPTIVE_QUALITY only controls whether the system AUTO-STEPS
-    # down the ladder — not whether the ladder exists for manual use.
-    # (Previously, when CFG_ADAPTIVE_QUALITY was False, only [(0, None)] was
-    # returned, making every manual dropdown selection silently ignored.)
-    ladder = []
-    for idx in range(len(profiles)):
-        ladder.append((idx, None))                   # uncapped — always first
-        for fps in range(_ADAPTIVE_FPS_MAX, 0, -1):
-            ladder.append((idx, fps))
-
-    return ladder
-
-
-
-
 async def _stop_proc(proc: asyncio.subprocess.Process, *,
                      exited_grace: float = 0.0, timeout: float = 3.0) -> None:
     """Kill an ffmpeg if it is still running, then wait for it.
@@ -385,15 +290,15 @@ def _card_snap_choice(camera_id: str, camera: dict, state: dict, hw_label: str) 
     return sub
 
 
-def _card_sub_gave_nothing(camera_id: str, state: dict, frames: int, native_res: bool) -> None:
+def _card_sub_gave_nothing(camera_id: str, state: dict, frames: int) -> None:
     """After a card's run on the sub-stream gave no picture, the main stream."""
-    if native_res or frames or not state.get("card_sub_run") or state.get("card_sub_failed"):
+    if frames or not state.get("card_sub_run") or state.get("card_sub_failed"):
         return
     state["card_sub_failed"] = True
     log.warning(f"SNAP [{camera_id}]: the sub-stream gave no picture — the main stream for this card")
 
 
-async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = False) -> None:
+async def snap_loop(camera_id: str, url: str, camera: dict) -> None:
     """
     Background task: keeps ffmpeg running for one camera, continuously
     decoding and storing the latest JPEG frame in _SNAP[camera_id]['frame'].
@@ -414,10 +319,8 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
     # http_snap_loop polls the camera's HTTP JPEG endpoint at ~1 fps, which is
     # far cheaper than running ffmpeg for cameras where RTSP is unreliable or
     # the snap URL is confirmed (Microseven, generic ONVIF/hi3516, Wansview…).
-    # EXCEPTION 1: when native_res=True (enhanced view) AND RTSP is available,
-    # bypass http_snap_loop so the ffmpeg pipeline runs — this makes the
-    # Resolution/FPS controls work and gives real video instead of 1fps polling.
-    # EXCEPTION 2 (card view): when probe_rtsp confirmed the RTSP stream works
+    # 4.6.0 (C21): Enhanced View no longer runs this loop at full size.
+    # EXCEPTION (card view): when probe_rtsp confirmed the RTSP stream works
     # at credential-set time, prefer ffmpeg over http_snap_loop. http_snap_loop
     # produces ~1 fps cached frames (stale-feeling); ffmpeg gives second-by-second
     # live video. http_snap_loop remains the fallback if ffmpeg fails 3× in a row
@@ -429,20 +332,14 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
     # issues in rc3.0 field test). Restored to pre-rc3.0 behavior.
     _has_rtsp        = bool(camera.get("stream_url"))
     _rtsp_probe_ok   = bool(camera.get("rtsp_probe_ok"))
-    _prefer_ffmpeg   = (native_res and _has_rtsp) or (_has_rtsp and _rtsp_probe_ok)
+    _prefer_ffmpeg   = _has_rtsp and _rtsp_probe_ok
     if camera.get("http_snap_url") and not _prefer_ffmpeg:
         await http_snap_loop(camera_id, camera)
         return
     # 3.7.4 (B6, B32): a camera whose RTSP is stuck gets no ffmpeg at all.
     if camera.get("http_snap_url") and _rtsp_stuck(camera_id):
         log.info(f"SNAP [{camera_id}]: the camera's RTSP is stuck — HTTP snapshots")
-        if native_res:
-            _snap_state(camera_id)["http_snap_active"] = True
-        try:
-            await http_snap_loop(camera_id, camera)
-        finally:
-            if native_res:
-                _snap_state(camera_id)["http_snap_active"] = False
+        await http_snap_loop(camera_id, camera)
         return
 
     state        = _snap_state(camera_id)
@@ -460,8 +357,8 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
     # zero_frame_streak persists in _SNAP[cid] across calls (which is needed
     # for proc/task tracking), but the streak counter should NOT inherit from
     # the previous session — that broke the streak==N equality triggers below
-    # (transport flip at 3, http_snap fallback at 3 in native_res, codec clear
-    # at 5 in non-native). Once streak got bumped past a threshold in one
+    # (transport flip at 3, http_snap fallback at 3 in the old Enhanced View,
+    # codec clear at 5). Once streak got bumped past a threshold in one
     # session, the next snap_loop call started with that elevated value and
     # never went back through the equality-trigger value. Result on the Microseven
     # Microseven (rc2.5): stuck in failure loop with backoff=16s indefinitely
@@ -514,11 +411,9 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
     async def _launch_snap(
         hw_args: list[str] | None = None,
         hw_label: str = "",
-        native_res: bool = False,
     ) -> None:
 
-        """Launch ffmpeg for snapshot polling.
-        native_res=True: use camera's native resolution/fps (for focus view).
+        """Launch ffmpeg for snapshot polling (cards and motion detection).
         3.0.1 (C11): Skip Non-Reference Frames, Low FPS Mode and Limit Threads
         are gone with their options.
 
@@ -532,79 +427,11 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
         hw_args     = list(hw_args) if hw_args else []
         hw_label    = f"hw:{hw_label}" if hw_label else "sw"
 
-        # ffmpeg_url: which URL to actually pass to ffmpeg.
-        # For native_res/focus mode this may differ from the outer url variable.
-        # Using a separate name avoids Python treating 'url' as local-only and
-        # causing an UnboundLocalError in the non-native_res branches.
+        # ffmpeg_url: which URL to actually pass to ffmpeg. A separate name
+        # keeps Python from treating 'url' as local-only.
         ffmpeg_url = url
 
-        if native_res:
-            # Focus mode: use adaptive ladder to step through camera profiles + fps.
-            cam_now  = CAMERAS.get(camera_id, camera)
-            ada      = _FOCUS_ADAPTIVE.setdefault(camera_id, {
-                "tier_idx": 0, "locked": False,
-                "run_start": None,
-                "ladder": _build_focus_ladder(cam_now),
-                "restarts_since_lock": 0,
-            })
-            if not ada["ladder"]:
-                ada["ladder"] = _build_focus_ladder(cam_now)
-            ladder    = ada["ladder"]
-            tier_idx  = min(ada["tier_idx"], len(ladder) - 1)
-            prof_idx, tier_fps = ladder[tier_idx]
-            profiles  = cam_now.get("stream_profiles") or []
-            prof      = profiles[prof_idx] if prof_idx < len(profiles) else {}
-            # rc2.5: use the URL stored in the profile entry directly. Falling
-            # back to camera[url_key] is unreliable — when the cred-auth path
-            # excludes a probe-failed sub-stream from `sub_s` (line ~6269), the
-            # camera dict has sub_stream_url=None even though stream_profiles
-            # still contains the failed candidate's URL. Without this, manual
-            # tier changes to profile[1] silently launched on profile[0]'s URL
-            # because build_authenticated_url's old `or stream_url` fallback
-            # substituted the main stream URL.
-            prof_url     = prof.get("url") or cam_now.get(prof.get("_url_key", "stream_url"))
-            tier_url     = build_authenticated_url(cam_now, url=prof_url) if prof_url \
-                           else build_authenticated_url(cam_now)
-            if tier_url and tier_url != url:
-                log.info(f"SNAP [{camera_id}]: adaptive focus — switching to "
-                         f"profile[{prof_idx}] for tier {tier_idx}")
-            ffmpeg_url = tier_url or url
-            # 3.7.5-rc1.0 (B51): the Quality Switch, then keyframes only
-            sub = (_classic_sub_stream(cam_now)
-                   if cam_now.get("classic_smooth") and not state.get("smooth_failed") else None)
-            prof_w_n = prof.get("stream_width") or stream_w or 0
-            if (not sub and hw_label == "sw" and is_hevc and prof_w_n >= CLASSIC_KEYFRAMES_WIDTH
-                    and "classic_keyframes" not in state):
-                state["classic_keyframes"] = True
-                log.info(f"SNAP [{camera_id}]: {prof_w_n}-wide H.265 in software — keyframes only "
-                         f"(sharp, about one picture a second)")
-            state["classic_expected_fps"] = min(
-                [f for f in (prof.get("stream_fps") or cam_now.get("stream_fps"), tier_fps) if f] or [0])
-
-            # vf filter: fps cap only — NO scale filter (post-decode scaling
-            # doesn't reduce CPU; only using a lower camera profile does).
-            prof_w    = prof.get("stream_width")  or stream_w or "?"
-            prof_h    = prof.get("stream_height") or "?"
-            res_label = f"{prof_w}x{prof_h}"
-            if sub:
-                ffmpeg_url = build_authenticated_url(cam_now, url=sub) or ffmpeg_url
-                vf_used   = "format=yuvj420p"
-                fps_label = "quality switch: sub-stream"
-                state["classic_mode"] = "smooth"
-            elif state.get("classic_keyframes"):
-                vf_used   = "format=yuvj420p"
-                fps_label = "keyframes only"
-                state["classic_mode"] = "keyframes"
-            elif tier_fps is None:
-                vf_used   = "format=yuvj420p"
-                fps_label = f"adaptive:uncapped profile[{prof_idx}] ({res_label})"
-                state["classic_mode"] = "full"
-            else:
-                vf_used   = f"fps={tier_fps},format=yuvj420p"
-                fps_label = f"adaptive:{tier_fps}fps profile[{prof_idx}] ({res_label})"
-                state["classic_mode"] = "full"
-            ada["run_start"] = time.monotonic()
-        elif card_sub := _card_snap_choice(camera_id, camera, state, hw_label):
+        if card_sub := _card_snap_choice(camera_id, camera, state, hw_label):
             # 4.3.1 (B98): a card's pictures from the smaller stream the card plays live
             ffmpeg_url = build_authenticated_url(CAMERAS.get(camera_id, camera),
                                                  url=card_sub["url"]) or ffmpeg_url
@@ -633,9 +460,8 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
         log.info(f"SNAP [{camera_id}]: ffmpeg starting "
                  f"(codec={stream_codec or '?'}, {hw_label}, {fps_label}, vf={vf_used})")
         # JPEG quality: 1=best, 31=worst.
-        # Focus/native_res: q:v 2 for maximum sharpness at full resolution.
         # Thumbnails: q:v 5 is a good balance of quality vs bandwidth.
-        jpeg_q = "2" if native_res else "5"
+        jpeg_q = "5"
         # Transport: default TCP for reliability, but some cameras (typically
         # cheap/generic ONVIF devices) accept the TCP SETUP request but reply
         # with UDP in the Transport header — ffmpeg raises "Nonmatching transport
@@ -705,14 +531,6 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
 
     try:
         while True:   # outer restart loop
-            # Native-res focus task: exit if focus was cleared or switched.
-            # task.cancel() alone isn't reliable when ffmpeg is writing rapidly
-            # (CancelledError can't be delivered while reads complete immediately).
-            # This check makes focus exit deterministic.
-            if native_res and anycam_focus._FOCUSED_CAMERA != camera_id:
-                log.info(f"SNAP [{camera_id}]: focus cleared — exiting native-res task")
-                return
-
             # 2.6.7: every ffmpeg start waits out the camera's cooldown,
             # as every other connection to it does. On 2026-10-01 the first
             # start came 1 s after go2rtc's attempt, and five more 5 s apart,
@@ -725,8 +543,6 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
             if (_snap_throttle_s > 0 or _acd_active(_snap_ip)) and not _via_gate:
                 await _throttle_wait_if_needed(_snap_ip, _snap_throttle_s,
                                                f"ffmpeg {camera_id}")
-                if native_res and anycam_focus._FOCUSED_CAMERA != camera_id:
-                    return
 
             # Idle check — stop if nobody has polled recently
             last   = _snap_last_access.get(camera_id, 0)
@@ -744,35 +560,6 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                     and not (_motion_uses_snapshots(camera_id) and anycam_focus._FOCUS_ENGINE == "go2rtc")):
                 await asyncio.sleep(1.0)   # ~1fps while another cam is focused
                 continue
-
-            # 2.6.0-rc2.3 — bug #1 fix: when in adaptive focus mode,
-            # re-derive stream_codec / is_hevc from the active profile.
-            # The camera-level stream_codec captured at line 6863 reflects
-            # only profile[0] (or whatever was set when the camera was
-            # first registered); focus-mode tier switching can pick
-            # profile[1] / profile[2] with a potentially different codec
-            # (a sub-stream is occasionally MJPEG even when main is HEVC,
-            # though the more common case — and the one that motivates
-            # this fix — is profile[0] having codec=None at all because
-            # of a probe_stream_details miss on the main URL during
-            # cred-auth, with profile[1] / profile[2] correctly carrying
-            # codec=hevc from the locked-stream / DB-probe path). The
-            # reassignment also feeds _launch_snap by closure, so the
-            # "ffmpeg starting (codec=...)" log line reflects what's
-            # actually being decoded.
-            if native_res:
-                ada_now = _FOCUS_ADAPTIVE.get(camera_id, {})
-                ladder_now = ada_now.get("ladder") or []
-                if ladder_now:
-                    ti_now = min(ada_now.get("tier_idx", 0), len(ladder_now) - 1)
-                    prof_idx_now, _ = ladder_now[ti_now]
-                    profs_now = camera.get("stream_profiles") or []
-                    if 0 <= prof_idx_now < len(profs_now):
-                        prof_codec = (profs_now[prof_idx_now].get("stream_codec")
-                                      or "").lower()
-                        if prof_codec:
-                            stream_codec = prof_codec
-                            is_hevc = stream_codec in ("hevc", "h265")
 
             # Select decoder
             # Respect CFG_HW_DECODE toggle: if disabled, skip hw entirely.
@@ -815,15 +602,13 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
 
             # 3.0.1 (C11): Fast Stream Start (a second, hardware ffmpeg
             # warming up beside a software one) is gone with its option.
-            proc     = await _launch_snap(hw_args=hw_args, hw_label=hw_label,
-                                          native_res=native_res)
+            proc     = await _launch_snap(hw_args=hw_args, hw_label=hw_label)
             state["proc"] = proc
             hw_tried       = bool(hw_label)
             hw_started_at  = time.monotonic() if hw_tried else None
             hw_run         = hw_label        # 3.7.2 (B37): "" once in software
             hw_args_run    = hw_args
             same_n, last_len, frozen = 0, -1, False
-            rate_t0, rate_n, lagging = time.monotonic(), 0, False   # 3.7.5-rc1.0 (B51)
             relay_back = False                                       # 3.9.0 (B80)
             _HW_FALLBACK.pop(camera_id, None)     # 3.7.0 (B11): this launch only
             stderr_t = asyncio.create_task(_drain_stderr(proc, f"SNAP:{camera_id}"))
@@ -891,14 +676,6 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                             # "hardware doesn't exist" failures detected in
                             # _probe_hw_decoders or via the "Could not find
                             # a valid device" stderr match in _drain_stderr.
-                            # 2.6.0-rc2.4 — fix #2: pass native_res to the
-                            # SW fallback launch so Enhanced View preserves
-                            # the focus vf (no scaling, full resolution)
-                            # instead of dropping to thumbnail vf
-                            # (fps=8,scale=640:-2,...). The old call passed
-                            # no args, defaulted native_res=False, and made
-                            # Enhanced View serve thumbnail-quality output
-                            # whenever HW fell back to SW mid-session.
                             hw_fails = state.setdefault("hw_session_fails", {})
                             hw_fails[hw_label] = hw_fails.get(hw_label, 0) + 1
                             if hw_fails[hw_label] >= 3:
@@ -908,7 +685,7 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                                          f"failed 3 times this session — "
                                          f"skipping for remainder of "
                                          f"snap_loop")
-                            proc     = await _launch_snap(native_res=native_res)
+                            proc     = await _launch_snap()
                             state["proc"] = proc
                             stderr_t.cancel()
                             stderr_t = asyncio.create_task(
@@ -917,7 +694,7 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                             hw_tried = False
                             hw_run   = ""
                             continue
-                        _card_sub_gave_nothing(camera_id, state, frames, native_res)
+                        _card_sub_gave_nothing(camera_id, state, frames)
                         log.warning(f"SNAP [{camera_id}]: "
                                     f"30s read timeout after {frames} frames")
                         break
@@ -946,7 +723,7 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                                          f"failed 3 times this session — "
                                          f"skipping for remainder of "
                                          f"snap_loop")
-                            proc     = await _launch_snap(native_res=native_res)
+                            proc     = await _launch_snap()
                             state["proc"] = proc
                             stderr_t.cancel()
                             stderr_t = asyncio.create_task(
@@ -960,14 +737,8 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                         # The flag is set in handle_focus_clear right before the
                         # proc.kill() that triggers this EOF — log it differently
                         # so the warning channel doesn't carry a false alarm.
-                        if (frames == 0 and state.get("classic_mode") == "smooth"
-                                and not state.get("focus_leave_kill")):
-                            # 3.7.5-rc1.0 (B51): the sub-stream did not play
-                            state["smooth_failed"] = True
-                            log.warning(f"SNAP [{camera_id}]: the sub-stream gave no picture — "
-                                        f"full size for this view")
                         if not state.get("focus_leave_kill"):
-                            _card_sub_gave_nothing(camera_id, state, frames, native_res)
+                            _card_sub_gave_nothing(camera_id, state, frames)
                         if state.get("focus_leave_kill"):
                             log.info(f"SNAP [{camera_id}]: ffmpeg killed "
                                      f"by focus-leave after {frames} frames "
@@ -1026,12 +797,6 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                         # 2.4.0-rc3.4 Bug 2 fix: per-run counter, see launch site.
                         state["current_run_frames"] = state.get("current_run_frames", 0) + 1
 
-                        # Native-res focus task: exit the inner loop the moment
-                        # focus is cleared so the task terminates quickly without
-                        # waiting for task.cancel() to be delivered.
-                        if native_res and anycam_focus._FOCUSED_CAMERA != camera_id:
-                            break
-
                         # 3.9.0 (B80): back to go2rtc's copy once it delivers again
                         if (frames % 50 == 0 and not _go2rtc_relayed(state.get("ffmpeg_url_used"))
                                 and _relay_retry_due(camera_id)):
@@ -1051,40 +816,12 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                             if frozen:
                                 break
 
-                        # 3.7.5-rc1.0 (B51): software decoding falling behind
-                        if native_res and not hw_run and state.get("classic_mode") == "full":
-                            rate_n += 1
-                            span = time.monotonic() - rate_t0
-                            if span >= CLASSIC_RATE_WINDOW_S:
-                                lagging = _classic_lagging(rate_n, span,
-                                                           state.get("classic_expected_fps") or 0)
-                                rate_t0, rate_n = time.monotonic(), 0
-                                if lagging:
-                                    break
-
                     # 3.9.0 (B80): restart this ffmpeg on go2rtc's copy
                     if relay_back:
                         relay_back = False
                         log.info(f"SNAP [{camera_id}]: switching to go2rtc's copy of the stream")
                         await _stop_proc(proc, timeout=3)
-                        proc     = await _launch_snap(native_res=native_res)
-                        state["proc"] = proc
-                        stderr_t.cancel()
-                        stderr_t = asyncio.create_task(_drain_stderr(proc, f"SNAP:{camera_id}"))
-                        buf      = b""
-                        hw_tried = False
-                        frames   = 0
-                        state["current_run_frames"] = 0
-                        _motion_reset_prev(camera_id)
-
-                    # 3.7.5-rc1.0 (B51): keyframes only from now on in this view
-                    if lagging:
-                        lagging = False
-                        state["classic_keyframes"] = True
-                        log.info(f"SNAP [{camera_id}]: the Pi decodes fewer pictures than the camera "
-                                 f"sends — keyframes only for this view")
-                        await _stop_proc(proc, timeout=3)
-                        proc     = await _launch_snap(native_res=native_res)
+                        proc     = await _launch_snap()
                         state["proc"] = proc
                         stderr_t.cancel()
                         stderr_t = asyncio.create_task(_drain_stderr(proc, f"SNAP:{camera_id}"))
@@ -1111,7 +848,7 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                             asyncio.create_task(_hw_picture_test(
                                 camera_id, state.get("ffmpeg_url_used") or url, list(hw_args_run),
                                 small))
-                        proc     = await _launch_snap(native_res=native_res)
+                        proc     = await _launch_snap()
                         state["proc"] = proc
                         stderr_t.cancel()
                         stderr_t = asyncio.create_task(_drain_stderr(proc, f"SNAP:{camera_id}"))
@@ -1144,12 +881,10 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                 return
 
             # 2.3.1: If this exit was due to focus-leave (we killed ffmpeg in
-            # handle_focus_clear), don't restart here — return to let the next
-            # handle_snapshot poll spawn a fresh thumbnail-mode (native_res=False)
-            # snap_loop. Without this, after the user leaves enhanced view we
-            # would either restart at native_res=True (still high-res, wrong
-            # mode) or run a stale loop. The flag is one-shot: consumed here
-            # so future natural restarts behave normally.
+            # entering Enhanced View, _focus_set_go2rtc), don't restart here —
+            # return to let the next handle_snapshot poll spawn a fresh loop.
+            # The flag is one-shot: consumed here so future natural restarts
+            # behave normally.
             if state.get("focus_leave_kill"):
                 state.pop("focus_leave_kill", None)
                 log.info(f"SNAP [{camera_id}]: returning to thumbnail polling "
@@ -1246,22 +981,8 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                 # rc2.6: Use >= with fired-flag pattern so the trigger fires
                 # at most once per session even if streak skips past 3.
                 #
-                # 2.4.0-rc3.2: removed the `not native_res` gate. Previously
-                # the flip ran only in thumbnail mode, which meant focus
-                # mode never benefited — and for the canonical victim
-                # (Microseven), thumbnail mode uses http_snap_url and
-                # never exercises RTSP at all, so the flip never fired
-                # anywhere. Result: preferred_transport stayed "tcp"
-                # forever even on cameras that only speak UDP RTSP, and
-                # every focus session crashed 3 times before the
-                # http_snap fallback below kicked in. Now the flip runs
-                # in both modes; the http_snap fallback in focus mode
-                # is gated on transport_flip_fired so we only give up
-                # on RTSP after BOTH transports have failed.
-                # The UDP→TCP revert branch keeps the `not native_res`
-                # gate so thumbnail mode still cycles TCP↔UDP on
-                # cameras that fail both, while focus mode falls
-                # through to the http_snap fallback below.
+                # 4.6.0 (C21): the loop serves cards and motion only, so it
+                # cycles TCP and UDP on a camera that fails both.
                 if (streak >= 3 and not state.get("transport_flip_fired")):
                     cam_now = CAMERAS.get(camera_id, {})
                     cur_transport = cam_now.get("preferred_transport", "tcp")
@@ -1276,86 +997,14 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
                         # block below doesn't fire on the same iteration —
                         # it reads `streak` (local) not state's copy.
                         streak = 0
-                    elif cur_transport == "udp" and not native_res:
+                    elif cur_transport == "udp":
                         log.warning(f"SNAP [{camera_id}]: 3 consecutive 0-frame failures "
                                     f"with UDP also — reverting to TCP")
                         CAMERAS[camera_id]["preferred_transport"] = "tcp"
                         state["zero_frame_streak"] = 0
                         state["transport_flip_fired"] = True
                         streak = 0
-                    elif cur_transport == "udp" and native_res:
-                        # 2.4.0-rc3.4 Bug 1 fix: previous version had no branch
-                        # for "currently UDP + focus mode". `preferred_transport`
-                        # is persisted to disk in CAMERAS[cid], so once a prior
-                        # session flipped it to UDP, every subsequent focus
-                        # session entered with cur_transport="udp" and fell
-                        # through both arms silently — transport_flip_fired
-                        # stayed False forever, which gated the http_snap
-                        # fallback below at `state.get("transport_flip_fired")`,
-                        # so ffmpeg restart-looped indefinitely. Microseven
-                        # users saw this as a frozen frame for the entire focus
-                        # session (observed: 28+ minutes across two re-focuses
-                        # in the 2.4.0-rc3.3 log). Now we revert to TCP and arm
-                        # the fallback gate; if TCP also fails the next 3
-                        # attempts, the http_snap fallback fires as designed.
-                        log.warning(f"SNAP [{camera_id}]: 3 consecutive 0-frame failures "
-                                    f"with UDP (persisted from earlier session) "
-                                    f"— reverting to TCP for this focus session")
-                        CAMERAS[camera_id]["preferred_transport"] = "tcp"
-                        state["zero_frame_streak"] = 0
-                        state["transport_flip_fired"] = True
-                        streak = 0
-
-                # After 3 consecutive 0-frame failures in native_res (enhanced
-                # view) mode, fall back to http_snap_loop if the camera has one.
-                # This handles cameras like the Microseven whose RTSP is
-                # stored but non-functional — ffmpeg keeps crashing, wasting CPU.
-                #
-                # rc2.6: >= with fired-flag pattern (see above).
-                #
-                # 2.4.0-rc3.2: now requires transport_flip_fired so the
-                # fallback only fires AFTER UDP has also failed. This is
-                # the second half of the Microseven fix — we want to
-                # exhaust both transports before giving up on RTSP.
-                # 2.6.7: at once, without more RTSP attempts, when the
-                # camera is resetting connections (escalated cooldown).
-                if (native_res and not state.get("http_snap_fired")
-                        and (_resetting or (streak >= 3
-                                            and state.get("transport_flip_fired")))):
-                    cam_now = CAMERAS.get(camera_id, camera)
-                    if cam_now.get("http_snap_url"):
-                        why = ("the camera is resetting RTSP connections" if _resetting
-                               else "3 consecutive 0-frame failures in enhanced view")
-                        log.warning(
-                            f"SNAP [{camera_id}]: {why} — RTSP non-functional, "
-                            f"falling back to HTTP snap loop for this focus session"
-                        )
-                        _rtsp_stuck_mark(camera_id, why)    # 3.7.4 (B6, B32)
-                        # Mark state so JS can disable resolution/fps controls
-                        _snap_state(camera_id)["http_snap_active"] = True
-                        state["http_snap_fired"] = True
-                        await http_snap_loop(camera_id, cam_now)
-                        _snap_state(camera_id)["http_snap_active"] = False
-                        # 2.4.0-rc3.3 Bug A fix (defensive): if focus_leave_kill
-                        # was set during the http_snap_loop session (e.g. user
-                        # left focus while we were in HTTP-snap mode), clear it
-                        # here so it doesn't leak to a subsequent focus entry.
-                        # The handle_focus_enter clear is the primary fix; this
-                        # is belt-and-suspenders for the case where the state
-                        # dict gets read between handle_focus_clear setting the
-                        # flag and the next handle_focus_enter clearing it.
-                        state.pop("focus_leave_kill", None)
-                        return
-
-                # rc2.6: clear stored codec on persistent failure, regardless
-                # of native_res. Was non-native only — but the same wrong-codec
-                # issue affects focus mode too (a sub-stream can have a wrong
-                # codec hint just like the main stream). Without this,
-                # native_res sessions stayed stuck if the cred-auth codec
-                # correction had failed (Hipcam rate-limit window), since the
-                # http_snap fallback above (also new fix) at least lets the UI
-                # degrade gracefully but does not retry RTSP at the corrected
-                # codec.
+                # rc2.6: clear stored codec on persistent failure.
                 if (streak >= 5 and not state.get("codec_clear_fired")):
                     cam_now = CAMERAS.get(camera_id, {})
                     if cam_now.get("stream_codec"):
@@ -1381,96 +1030,6 @@ async def snap_loop(camera_id: str, url: str, camera: dict, native_res: bool = F
             else:
                 backoff = 2
                 state["zero_frame_streak"] = 0
-
-            # ── Adaptive fps for focus/native_res mode ────────────────────────
-            # Step-down only: never step back up once stable.
-            # ── Adaptive fps/res controller for focus/native_res mode ─────────
-            # Only run when this camera still has focus — prevents post-exit
-            # step-downs from firing after focus was cleared while ffmpeg was
-            # still running.
-            if native_res and anycam_focus._FOCUSED_CAMERA == camera_id:
-                cam_now   = CAMERAS.get(camera_id, camera)
-                ada       = _FOCUS_ADAPTIVE.setdefault(camera_id, {
-                    "tier_idx": 0, "locked": False,
-                    "run_start": None,
-                    "ladder": _build_focus_ladder(cam_now),
-                    "restarts_since_lock": 0,
-                })
-                ladder    = ada["ladder"]
-                tier_idx  = ada["tier_idx"]
-                run_start = ada.get("run_start") or time.monotonic()
-                run_dur   = time.monotonic() - run_start
-                locked    = ada.get("locked", False)
-
-                # Skip adaptive stepping when Adaptive Quality is disabled in
-                # config: the system never auto-steps then. (3.0.0-rc1.0: the
-                # manual tier pin went with its endpoints, build plan E8.)
-                if not CFG_ADAPTIVE_QUALITY:
-                    fast_death       = False
-                    restart_overflow = False
-                else:
-                    # frames == 0 is always a failure regardless of run duration
-                    fast_death = (frames == 0 or
-                                  (run_dur < _ADAPTIVE_UNSTABLE_S and
-                                   frames  < _ADAPTIVE_UNSTABLE_FR))
-
-                # Count restarts at locked tier
-                if locked:
-                    ada["restarts_since_lock"] = ada.get("restarts_since_lock", 0) + 1
-                # 2.4.0-rc3.1: Block B parallels Block A's gating, so repeated
-                # restarts never auto-step while Adaptive Quality is off.
-                if not CFG_ADAPTIVE_QUALITY:
-                    restart_overflow = False
-                else:
-                    restart_overflow = (locked and
-                                        ada.get("restarts_since_lock", 0) >= _ADAPTIVE_RESTART_LIMIT)
-
-                if fast_death or restart_overflow:
-                    reason = (f"fast-death ({frames}fr in {run_dur:.1f}s)"
-                              if fast_death else
-                              f"repeated-restart ({ada['restarts_since_lock']}x at locked tier)")
-                    if locked:
-                        ada["locked"] = False
-                        ada["restarts_since_lock"] = 0
-                        log.info(f"SNAP [{camera_id}]: adaptive focus — "
-                                 f"locked tier unstable ({reason}), stepping down")
-                    if tier_idx < len(ladder) - 1:
-                        ada["tier_idx"] += 1
-                        new_prof_idx, new_fps = ladder[ada["tier_idx"]]
-                        profiles   = cam_now.get("stream_profiles") or []
-                        new_prof   = profiles[new_prof_idx] if new_prof_idx < len(profiles) else {}
-                        new_res    = (f"{new_prof.get('stream_width')}x"
-                                      f"{new_prof.get('stream_height')}")
-                        log.info(
-                            f"SNAP [{camera_id}]: adaptive focus — {reason}, "
-                            f"stepping down to "
-                            f"{'uncapped' if new_fps is None else str(new_fps)+'fps'}"
-                            f" profile[{new_prof_idx}] ({new_res})"
-                        )
-                        new_url_key = new_prof.get("_url_key", "stream_url")
-                        next_url    = build_authenticated_url(cam_now, url_key=new_url_key)
-                        if next_url:
-                            url = next_url
-                    else:
-                        log.warning(
-                            f"SNAP [{camera_id}]: adaptive focus — reached end of "
-                            f"quality ladder, staying at lowest tier"
-                        )
-                else:
-                    # Run was stable — lock here, reset restart counter
-                    if not locked:
-                        locked_prof_idx, locked_fps = ladder[tier_idx]
-                        profiles    = cam_now.get("stream_profiles") or []
-                        locked_prof = profiles[locked_prof_idx] if locked_prof_idx < len(profiles) else {}
-                        locked_res  = (f"{locked_prof.get('stream_width')}x"
-                                       f"{locked_prof.get('stream_height')}")
-                        log.info(
-                            f"SNAP [{camera_id}]: adaptive focus — stable at "
-                            f"{'uncapped' if locked_fps is None else str(locked_fps)+'fps'}"
-                            f" profile[{locked_prof_idx}] ({locked_res}) — locking"
-                        )
-                        ada["locked"] = True
-                        ada["restarts_since_lock"] = 0
 
             # ── H.265+ fallback: probe alternate URLs on first restart after flag ──
             # _drain_stderr sets camera["hevc_plus_warning"] = True when it detects
@@ -1779,79 +1338,15 @@ async def handle_snapshot(request: web.Request) -> web.Response:
         await _snap_hold(request, state)
         frame = state.get("frame")
         if frame:
-            # Build step-label headers so the JS info bar can show the current
-            # ladder tier ("Adapted Quality") separately from measured real FPS.
-            step_res  = "?"
-            step_fps  = "?"
-            # X-Snap-Mode tells JS whether frame is from ffmpeg (rtsp) or
-            # http_snap_loop — controls are disabled in http mode since profile
-            # switching is impossible via HTTP snapshot endpoints.
-            snap_mode = "http" if state.get("http_snap_active") else "rtsp"
-            # 2.4.0-rc3.3 Bug B fix: X-Stream-Status surfaces the retry phase
-            # to JS so the user sees "Connecting…" / "Switching transport…"
-            # instead of a frozen frame with no explanation. Streak >= 1 means
-            # at least one ffmpeg has died with 0 frames since the last
-            # successful frame; frames > 0 in current run means we're past
-            # the connect phase. Ordering matters: if we're already in
-            # http_snap mode, snap_mode handles the messaging via the
-            # existing toast — only emit "connecting" when we're still
-            # actively retrying RTSP.
-            #
-            # 2.4.0-rc3.4 Bug 2 fix: gate on current_run_frames (per-ffmpeg-launch
-            # counter) instead of lifetime frame_count. frame_count accumulates
-            # across the camera_id's whole lifetime — including prior http_snap
-            # sessions that successfully produced frames before RTSP came back —
-            # so by the time a focus re-entry was retrying ffmpeg with 0 frames,
-            # frame_count was already large and the gate evaluated False, so
-            # status fell through to "ok" and the JS toast never showed despite
-            # ffmpeg being dead. current_run_frames resets to 0 on each ffmpeg
-            # launch so the gate now reflects the actual current run.
-            zfs = state.get("zero_frame_streak", 0)
-            tff = state.get("transport_flip_fired", False)
-            if snap_mode == "http":
-                stream_status = "http_fallback"
-            elif zfs >= 1 and not state.get("current_run_frames", 0):
-                stream_status = "switching_transport" if tff else "connecting"
-            else:
-                stream_status = "ok"
-            ada = _FOCUS_ADAPTIVE.get(camera_id)
-            if ada and ada.get("ladder"):
-                ladder   = ada["ladder"]
-                tier_idx = min(ada.get("tier_idx", 0), len(ladder) - 1)
-                prof_idx, t_fps = ladder[tier_idx]
-                cam_now  = CAMERAS.get(camera_id, {})
-                profiles = cam_now.get("stream_profiles") or []
-                prof     = profiles[prof_idx] if prof_idx < len(profiles) else {}
-                pw       = prof.get("stream_width")  or cam_now.get("stream_width")  or "?"
-                ph       = prof.get("stream_height") or cam_now.get("stream_height") or "?"
-                step_res = f"{pw}x{ph}"
-                step_fps = "uncapped" if t_fps is None else str(t_fps)
-            # 3.7.5-rc1.0 (B51): what the classic view decodes, and the switch
-            mode = state.get("classic_mode")
-            if mode == "keyframes":
-                step_fps = "keyframes only"
-            elif mode == "smooth":
-                step_res, step_fps = "sub-stream", "full rate"
-            cam_q = CAMERAS.get(camera_id, {})
-            q_switch = ("" if not _classic_sub_stream(cam_q)
-                        else "failed" if cam_q.get("classic_smooth") and state.get("smooth_failed")
-                        else "on" if cam_q.get("classic_smooth") else "off")   # 3.7.5-rc2.0
+            # 4.6.0 (C21): the classic view and its headers are gone; a card's
+            # poll for the camera in Enhanced View gets the last picture.
             return web.Response(body=frame, content_type="image/jpeg",
                                 headers={"Cache-Control": "no-cache",
                                          "X-Frame-Source": "focus",
-                                         "X-Snap-Mode":     snap_mode,
-                                         "X-Stream-Status": stream_status,
-                                         "X-Frame-Count":   str(state.get("frame_count", 0)),
-                                         "X-Focus-Frames":  str(state.get("frame_count", 0)
-                                                               - state.get("focus_frame_base", 0)),
-                                         "X-Step-Res":      step_res,
-                                         "X-Step-FPS":      step_fps,
-                                         "X-Quality-Switch": q_switch})
+                                         "X-Frame-Count":   str(state.get("frame_count", 0))})
         return web.Response(status=204)  # no frame yet — JS will retry
 
-    # Card view always uses the main stream_url for thumbnail polling.
-    # sub_stream_url is reserved for the adaptive focus ladder (enhanced view).
-    # Using sub_stream_url for thumbnails was causing "Invalid data found" errors
+    # Card view always used the main stream_url for thumbnail polling. Using sub_stream_url for thumbnails was causing "Invalid data found" errors
     # on cameras where the sub-stream has different codec/transport requirements
     # than the main stream (e.g. the Microseven: main=HEVC/RTSP, sub=MJPEG/HTTP).
     # The thumbnail loop already runs at fps=10,scale=640:-2 so CPU/bandwidth

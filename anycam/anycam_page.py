@@ -20,7 +20,7 @@ log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = (
-    'CFG_ADAPTIVE_QUALITY', 'CFG_UNRESTRICTED_BROWSER', 'COMMUNITY_ENDPOINT', 'INGRESS_PATH',
+    'CFG_UNRESTRICTED_BROWSER', 'COMMUNITY_ENDPOINT', 'INGRESS_PATH',
 )
 
 HTML = None   # built once on first request
@@ -30,8 +30,6 @@ def build_html() -> str:
     js_code = _JS.replace('___BASE___', INGRESS_PATH)
     js_code = js_code.replace('___UNRESTRICTED___',
                                'true' if CFG_UNRESTRICTED_BROWSER else 'false')
-    js_code = js_code.replace('___ADAPTIVE_QUALITY___',
-                               'true' if CFG_ADAPTIVE_QUALITY else 'false')
     # 2.6.6 (B5): never filled before, so the literal placeholder read as a
     # configured endpoint: "Share with community" showed ticked and did
     # nothing. A JSON string literal, with < escaped for the <script> block.
@@ -255,11 +253,7 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
 #focus-bar{{position:absolute;bottom:0;left:0;right:0;min-height:52px;background:rgba(0,0,0,.85);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:6px 16px;padding-bottom:calc(6px + env(safe-area-inset-bottom));gap:6px 12px;z-index:9001;border-top:1px solid #333}}
 #focus-info{{font-size:.78rem;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 140px;min-width:0}}
 #focus-controls{{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}}
-@media (max-width:600px){{#focus-info{{flex-basis:100%}} .qswitch .qsub{{display:none}}}}
-.qswitch{{display:flex;flex-direction:column;gap:2px;font-size:13px;color:#ddd;cursor:pointer}}
-.qswitch .qrow{{display:flex;align-items:center;gap:6px}}
-.qswitch .qsub{{font-size:11px;color:#999}}
-.qswitch .qfail{{color:var(--orange)}}
+@media (max-width:600px){{#focus-info{{flex-basis:100%}}}}
 #focus-close{{position:absolute;top:6px;right:14px;background:transparent;border:2.5px solid #e03;color:#e03;font-size:1rem;font-weight:bold;width:32px;height:32px;border-radius:50%;cursor:pointer;z-index:9002;line-height:1;display:flex;align-items:center;justify-content:center}}
 #focus-close:hover{{background:#e03;color:#fff}}
 #focus-loading{{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9001;color:#ddd;font-size:1rem;text-align:center;pointer-events:none}}

@@ -127,7 +127,10 @@ def _go2rtc_config(ips: list[str] | None = None) -> str:
         # sources come only from AnyCam: the API needs its password from
         # every caller (local_auth), and the browser can name only streams
         # AnyCam registered (handle_go2rtc_ws).
-        "app":    {"modules": ["api", "ws", "rtsp", "webrtc", "mp4", "ffmpeg", "exec"]},
+        # 4.6.0 (C21): and mjpeg, which gives the player's "mjpeg" mode: an
+        # MJPEG camera's pictures pass to the browser as they are. Without it
+        # go2rtc ignored the request and sent nothing (test system B, 2026-12-11).
+        "app":    {"modules": ["api", "ws", "rtsp", "webrtc", "mp4", "mjpeg", "ffmpeg", "exec"]},
         # 3.8.2 (B65): go2rtc starts every ffmpeg through the connection gate,
         # which waits a rate-limited camera's turn and then runs the real ffmpeg
         # (anycam_gate.py). A path in config, never through the API.
@@ -409,9 +412,7 @@ def _go2rtc_profile_source(camera: dict,
     Returns (url, codec, reason). url is None when go2rtc cannot relay the
     profile, and reason says why, for the browser's toast.
 
-    Profile lookup mirrors snap_loop's native_res branch and
-    _build_focus_ladder, so both engines open the same stream for the same
-    profile index and the Resolution dropdown means one thing.
+    4.6.0 (C37): the index is a quality level from _go2rtc_focus_profiles.
     """
     if camera.get("display") in ("webrtc", "wsrtsp"):
         if prof_idx != 0:
@@ -419,7 +420,7 @@ def _go2rtc_profile_source(camera: dict,
         return _go2rtc_native_source(camera)
     if camera.get("display") in ("info", "appliance"):
         return None, "", "this camera is not an RTSP stream"
-    profiles = _go2rtc_profiles(camera)
+    profiles = _go2rtc_focus_profiles(camera)
     if not 0 <= prof_idx < len(profiles):
         return None, "", f"profile {prof_idx} does not exist"
     prof = profiles[prof_idx]
@@ -473,6 +474,22 @@ def _go2rtc_profiles(camera: dict) -> list[dict]:
     return profiles
 
 
+def _go2rtc_focus_profiles(camera: dict) -> list[dict]:
+    """4.6.0 (C37): Enhanced View's streams, best first.
+
+    The camera's own profiles, and for a camera that lists only one, the
+    sub-stream _derived_sub_stream finds. That stream is a guess until it
+    plays: a level with no picture is skipped by the page.
+    """
+    profiles = _go2rtc_profiles(camera)
+    if len(profiles) == 1:
+        sub = _derived_sub_stream(camera)
+        if sub and _strip_creds(sub) != _strip_creds(profiles[0].get("url") or ""):
+            profiles = profiles + [{"url": sub, "stream_codec": None,
+                                    "stream_width": None, "stream_height": None}]
+    return profiles
+
+
 def _go2rtc_quality_levels(camera: dict) -> list[dict]:
     """4.5.0 (C37): the camera's streams as Enhanced View's quality levels.
 
@@ -484,10 +501,18 @@ def _go2rtc_quality_levels(camera: dict) -> list[dict]:
 
     def num(v: object) -> int | None:
         return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
-    return [{"profile": i, "width": num(p.get("stream_width")),
-             "height": num(p.get("stream_height")),
-             "codec": str(p.get("stream_codec") or "").lower()}
-            for i, p in enumerate(_go2rtc_profiles(camera))]
+    levels = [{"profile": i, "width": num(p.get("stream_width")),
+               "height": num(p.get("stream_height")),
+               "codec": str(p.get("stream_codec") or "").lower()}
+              for i, p in enumerate(_go2rtc_focus_profiles(camera))]
+    # 4.6.0 (C21): a profile saved without its details (an ESP32 board's one
+    # RTSP stream) takes the camera's measured ones, so the page knows MJPEG.
+    if levels and levels[0]["profile"] == 0:
+        first = levels[0]
+        first["codec"] = first["codec"] or str(camera.get("stream_codec") or "").lower()
+        first["width"] = first["width"] or num(camera.get("stream_width"))
+        first["height"] = first["height"] or num(camera.get("stream_height"))
+    return levels
 
 
 def _go2rtc_rtsp_src(url: str) -> str:
@@ -567,8 +592,14 @@ SUB_STREAM_SWAPS = (("main", "sub"), ("Main", "Sub"), ("subtype=0", "subtype=1")
                     ("live1s1", "live1s2"), ("av0_0", "av0_1"), ("/ch01/0", "/ch01/1"))
 
 
-def _classic_sub_stream(camera: dict) -> str | None:
-    """The camera's sub-stream address (without password), or None."""
+def _derived_sub_stream(camera: dict) -> str | None:
+    """The camera's sub-stream address (without password), or None.
+
+    3.7.5-rc1.0 (B51) found it for the classic view's Quality Switch; since
+    4.6.0 (C21, C37) it gives Enhanced View a Low level for a camera whose
+    own list has one stream: the largest stream below the main one, the
+    Dahua/Lorex subtype rule, or the brand table's main/sub pair.
+    """
     main = camera.get("stream_url") or ""
     if not main.lower().startswith(("rtsp://", "rtsps://")):
         return None

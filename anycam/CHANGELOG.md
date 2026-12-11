@@ -1,3 +1,23 @@
+## 4.6.0
+
+MJPEG cameras play their own stream in Enhanced View and on their cards, with nothing converted. The old JPEG engine is gone.
+
+### Changed
+
+- **MJPEG cameras play directly.** An MJPEG camera (the ESP32 boards, for example) now plays its own pictures, as the camera sends them, in Enhanced View and on its card. Before, these cameras fell back to pictures the add-on decoded and re-encoded, with a message saying the browser could not play them. Enhanced View shows the camera's full size and rate, and the Quality menu shows its one level.
+- **The old JPEG engine is removed** (the "classic view", later "Basic quality"): the full-size decode on the add-on, its quality ladder, the Smoother stream switch and the Adaptive quality setting. The add-on no longer decodes any camera for Enhanced View.
+- **Plain words for the last resort.** When a browser cannot play a camera's H.265 and the camera has no H.264 stream, Enhanced View shows the add-on's snapshots of that camera, and says so: the bar reads "Snapshots", and a message gives the reason.
+
+### Removed
+
+- The **Adaptive quality** add-on option (adaptive_quality). It only applied to the removed engine.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.5.0
 
 Enhanced View picks the best quality for each camera by itself, and steps down only when the video stays poor.
