@@ -67,7 +67,9 @@ async def api_go2rtc_focus(request: web.Request) -> web.Response:
         return web.json_response({"ok": False,
                                   "reason": "go2rtc rejected the stream"})
     return web.json_response({"ok": True, "stream": name,
-                              "profile": prof_idx, "codec": codec})
+                              "profile": prof_idx, "codec": codec,
+                              # 4.5.0 (C37): the levels for the Quality menu
+                              "levels": anycam_go2rtc._go2rtc_quality_levels(camera)})
 
 
 async def _focus_set_go2rtc(camera_id: str) -> web.Response:

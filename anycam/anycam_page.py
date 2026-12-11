@@ -855,12 +855,8 @@ header h1{{cursor:pointer}}
     <div id="focus-zone-ctl">
       <label class="fz-show"><input type="checkbox" id="focus-zone-show" onchange="zoneShowToggle()"> Show zones</label>
       <button class="btn btn-ghost btn-sm" onclick="zoneEditOpen()">Zones</button>
-      <label class="fz-live" title="How live video plays on this device. Remote: steadier over a slow or lossy link, about 1-2 s behind">Live
-        <select id="focus-live-mode" onchange="liveModeSet(this.value)">
-          <option value="auto">Automatic</option>
-          <option value="webrtc">WebRTC</option>
-          <option value="mse">Remote</option>
-        </select></label>
+      <label class="fz-live" id="focus-quality-box" style="display:none" title="Automatic plays the best stream, steps down after 10 poor seconds in 15, and steps back up once the video is steady. Kept per camera in this browser">Quality
+        <select id="focus-quality" onchange="qualitySet(this.value)"></select></label>
     </div>
     <div id="focus-controls"></div>
   </div>

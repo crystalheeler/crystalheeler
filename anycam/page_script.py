@@ -1448,7 +1448,7 @@ async function _noVideoCause(el) {
   if (rtp && (rtp.packetsReceived || 0) > 0) {
     const got = rtp.packetsReceived, lost = Math.max(0, rtp.packetsLost || 0);
     const share = lost / (got + lost);
-    return share >= LIVE_AUTO_LOSS ? Math.round(share * 100) + '% of packets lost'
+    return share >= QUALITY_LOSS ? Math.round(share * 100) + '% of packets lost'
                                    : 'video arrived, no picture';
   }
   try { if (el && el.video && el.video.buffered.length) return 'video arrived, no picture'; } catch (e) {}
@@ -1537,77 +1537,241 @@ function _playbackSummary(stats, video, ms) {
           decoded: q ? n(q.totalVideoFrames) : null, dropped: q ? n(q.droppedVideoFrames) : null,
           behind_s: behind != null ? Math.round(behind * 10) / 10 : null};
 }
-/* 4.1.2 (C35): remote viewing, chosen per device and kept in its browser.
- * Over a relayed VPN (ZeroTier RELAY, B62) WebRTC lost about a quarter of its
- * packets and the picture froze. MSE comes over TCP: nothing is lost, and the
- * player jumps to the live edge when it falls behind, so the picture is about
- * 1-2 s late instead of frozen. Auto switches this device to MSE when a live
- * view's playback numbers show heavy loss, for LIVE_AUTO_HOURS; then it
- * measures WebRTC again. */
-const LIVE_MODE_KEY = 'anycam-live-mode';
-const LIVE_AUTO_KEY = 'anycam-live-auto-mse';
-const LIVE_AUTO_LOSS = 0.05;        // lost / (received + lost) packets in the first 20 s
-const LIVE_AUTO_FREEZES = 3;        // or this many freezes
-const LIVE_AUTO_HOURS = 12;
+/* 4.5.0 (C37): automatic quality, per camera, on this device.
+ * The camera's own streams are the levels, best first: High, Medium, Low.
+ * Enhanced View starts on the best one this browser plays. Once a second
+ * it judges the video; a second is poor when no new picture came (from a
+ * camera that sends 3 or more a second), the rate fell under 40% of its
+ * usual, 5% of the packets were lost, WebRTC froze, a quarter of the
+ * pictures were dropped, the player was reconnecting, or MSE fell behind
+ * and jumped. QUALITY_DOWN_POOR poor seconds in QUALITY_WINDOW_S step down
+ * one level, so a short drop-out changes nothing. After QUALITY_UP_AFTER_S
+ * with at most QUALITY_UP_POOR poor seconds it tries the level above; when
+ * that level fails again within QUALITY_HOLD_S, the wait doubles, up to
+ * QUALITY_UP_MAX_S. The Quality menu picks a level by hand, per camera,
+ * kept in this browser. No decoding on the Pi: each level is a camera
+ * stream passed through go2rtc. Replaces 4.1.2's Live menu (C35, C36); the
+ * player still uses MSE by itself when WebRTC cannot connect.
+ */
+const QUALITY_KEY = 'anycam-quality';
+const QUALITY_WINDOW_S = 15;
+const QUALITY_DOWN_POOR = 10;
+const QUALITY_UP_AFTER_S = 60;
+const QUALITY_UP_POOR = 2;
+const QUALITY_UP_MAX_S = 600;
+const QUALITY_HOLD_S = 600;
+const QUALITY_REMEMBER_MS = 10 * 60 * 1000;   // a new open starts where the last one ended
+const QUALITY_LOSS = 0.05;          // lost / (received + lost) packets in one second
+const QUALITY_DROPPED = 0.25;       // dropped / decoded pictures in one second
+const QUALITY_SLOW = 0.4;           // under this share of the usual rate
+const QUALITY_MIN_FPS = 3;          // a slower camera is not judged by its rate
 const LIVE_BEHIND_MAX_S = 2.0;      // MSE: further behind than this jumps to live
-function liveModeGet() {
-  try { const v = localStorage.getItem(LIVE_MODE_KEY); return (v === 'webrtc' || v === 'mse') ? v : 'auto'; }
-  catch (e) { return 'auto'; }
-}
-function _liveAutoOn() {
-  try { const t = Number(localStorage.getItem(LIVE_AUTO_KEY)) || 0; return Date.now() - t < LIVE_AUTO_HOURS * 3600e3; }
-  catch (e) { return false; }
-}
-// The VideoRTC mode string for a new player on this device.
-function liveModeNow() {
-  const m = liveModeGet();
-  if (m === 'mse') return 'mse';
-  if (m === 'webrtc') return 'webrtc,mse';
-  return _liveAutoOn() ? 'mse' : 'webrtc,mse';
-}
-function _liveModeLabel() {
-  const m = liveModeGet();
-  return m === 'mse' ? 'remote viewing (MSE)' : m === 'webrtc' ? 'WebRTC'
-       : (_liveAutoOn() ? 'remote viewing (MSE, chosen automatically)' : 'automatic (WebRTC)');
-}
-function liveModeSet(v) {
+const LIVE_MODE = 'webrtc,mse';     // VideoRTC: WebRTC, MSE when WebRTC cannot connect
+const BASIC_NOTE = ' Showing Basic quality, converted by the add-on.';
+const _qualityMemo = {};            // camId -> {pos, wait, at}: this page's last automatic level
+
+function _qualityChoices() {
   try {
-    localStorage.setItem(LIVE_MODE_KEY, v);
-    localStorage.removeItem(LIVE_AUTO_KEY);
+    const o = JSON.parse(localStorage.getItem(QUALITY_KEY) || '{}');
+    return (o && typeof o === 'object') ? o : {};
+  } catch (e) { return {}; }
+}
+// 'auto', or the profile index chosen by hand on this device
+function qualityChoice(camId) {
+  const v = _qualityChoices()[camId];
+  return (Number.isInteger(v) && v >= 0) ? v : 'auto';
+}
+function _qualityStore(camId, v) {
+  try {
+    const o = _qualityChoices();
+    if (v === 'auto') delete o[camId]; else o[camId] = v;
+    localStorage.setItem(QUALITY_KEY, JSON.stringify(o));
   } catch (e) {}
-  showToast('Live view on this device: ' + _liveModeLabel());
-  _liveModeShow();
-  _liveModeRestart();
 }
-function _liveModeShow() {
-  const sel = document.getElementById('focus-live-mode');
-  if (sel) sel.value = liveModeGet();
+function _qualityPlayable(lv) {
+  const c = String((lv && lv.codec) || '').toLowerCase();
+  if (/jpe?g/.test(c)) return false;            // MJPEG: Basic quality (4.5.0)
+  return !(_isH265(c) && !_browserPlaysH265());
 }
-// Start every live view again in the new mode.
-function _liveModeRestart() {
-  Object.keys(_cardLive).forEach(camId => {
-    const st = _cardLive[camId];
-    if (!st || st.kind === 'mjpeg') return;
-    // 4.2.0 (B89): not the failure path. That path reported a failure and
-    // started still pictures, and the Pi then opened a camera directly.
-    _cardLiveTeardown(camId, st);
-    delete _cardLiveOff[camId];
-    stopSnap(camId);
-    if (!_focusCamId) cardLiveAttach(camId);
-  });
-  if (_focusCamId) { const id = _focusCamId; closeFocus().then(() => openFocus(id)); }
+// The levels this browser plays, best first, with their names.
+function _qualityLevels(levels) {
+  const ok = (Array.isArray(levels) ? levels : []).filter(_qualityPlayable);
+  const n = ok.length;
+  return ok.map((lv, i) => Object.assign({}, lv, {
+    name: n === 1 ? 'Full' : i === 0 ? 'High' : i === n - 1 ? 'Low'
+        : (n === 3 ? 'Medium' : 'Medium ' + i),
+  }));
 }
-// Auto: a WebRTC live view that lost many packets turns this device to MSE.
-function _liveAutoCheck(diag) {
-  if (!diag || diag.mode !== 'WebRTC' || liveModeGet() !== 'auto' || _liveAutoOn()) return;
-  const lost = Math.max(0, diag.lost || 0), got = Math.max(0, diag.packets || 0);
-  const share = lost / Math.max(1, got + lost);
-  if (share < LIVE_AUTO_LOSS && (diag.freezes || 0) < LIVE_AUTO_FREEZES) return;
-  try { localStorage.setItem(LIVE_AUTO_KEY, String(Date.now())); } catch (e) { return; }
-  showToast('This device\'s network lost ' + Math.round(share * 100) + '% of the live video; '
-            + 'live view now plays as remote viewing (MSE), about 1-2 s behind. Change it in Enhanced View: Live.');
-  _liveModeShow();
-  _liveModeRestart();
+function _qualityLabel(lv) {
+  if (!lv) return '';
+  return lv.name + (lv.width && lv.height ? ' · ' + lv.width + 'x' + lv.height : '');
+}
+function _qualityState(levels, pos, wait) {
+  return {levels, pos, wait: wait || QUALITY_UP_AFTER_S, skip: {}, back: null, upHeld: null,
+          poor: [], why: [], ref: 0, dropped: null, total: null, jumps: 0, net: '', rtp: null};
+}
+// The level the automatic choice moves to now, or -1 to stay.
+function _qualityStep(q) {
+  const sum = n => q.poor.slice(-n).reduce((a, b) => a + b, 0);
+  const free = p => p >= 0 && p < q.levels.length && !q.skip[p];
+  if (q.poor.length >= QUALITY_WINDOW_S && sum(QUALITY_WINDOW_S) >= QUALITY_DOWN_POOR) {
+    for (let p = q.pos + 1; p < q.levels.length; p++) if (free(p)) return p;
+    return -1;
+  }
+  if (q.poor.length >= q.wait && sum(q.wait) <= QUALITY_UP_POOR) {
+    for (let p = q.pos - 1; p >= 0; p--) if (free(p)) return p;
+  }
+  return -1;
+}
+// What made the last QUALITY_WINDOW_S seconds poor, for the log.
+function _qualityWhy(q) {
+  const n = {};
+  q.why.slice(-QUALITY_WINDOW_S).forEach(w => w.forEach(k => { n[k] = (n[k] || 0) + 1; }));
+  const poor = q.poor.slice(-QUALITY_WINDOW_S).reduce((a, b) => a + b, 0);
+  return poor + ' of the last ' + QUALITY_WINDOW_S + ' s were poor ('
+       + (Object.keys(n).map(k => k + ' ' + n[k] + ' s').join(', ') || 'no cause') + ')';
+}
+// WebRTC: lost packets and freezes since the last read, for the next second.
+function _qualityNet(g) {
+  const el = g.el, q = g.q;
+  if (g.mode !== 'WebRTC' || !el.pc || typeof el.pc.getStats !== 'function') return;
+  el.pc.getStats().then(st => {
+    let r = null;
+    st.forEach(x => { if (x.type === 'inbound-rtp' && (x.kind || x.mediaType) === 'video') r = x; });
+    if (!r || _go2rtc !== g) return;
+    const got = r.packetsReceived || 0, lost = Math.max(0, r.packetsLost || 0), fr = r.freezeCount || 0;
+    if (q.rtp) {
+      const dg = got - q.rtp.got, dl = lost - q.rtp.lost;
+      if (dg + dl > 0 && dl / (dg + dl) >= QUALITY_LOSS) q.net = 'lost packets';
+      else if (fr > q.rtp.fr) q.net = 'froze';
+    }
+    q.rtp = {got, lost, fr};
+  }).catch(() => {});
+}
+// Once a second, from _go2rtcStats: judge the second, then maybe move.
+function _qualitySample(g) {
+  const q = g.q;
+  if (!q || !g.played || document.hidden) return;
+  const v = g.el.video;
+  const why = [];
+  if (g.mode === 'reconnecting') why.push('reconnecting');
+  if (g.fps !== null) {
+    q.ref = Math.max(q.ref * 0.995, g.fps);
+    if (q.ref >= QUALITY_MIN_FPS && g.fps === 0) why.push('no new picture');
+    else if (q.ref >= QUALITY_MIN_FPS && g.fps < q.ref * QUALITY_SLOW) why.push('slow');
+  }
+  const pq = (v && typeof v.getVideoPlaybackQuality === 'function') ? v.getVideoPlaybackQuality() : null;
+  if (pq) {
+    if (q.total !== null) {
+      const dd = pq.droppedVideoFrames - q.dropped, td = pq.totalVideoFrames - q.total;
+      if (td > 0 && dd >= 0 && dd / td >= QUALITY_DROPPED) why.push('dropped pictures');
+    }
+    q.dropped = pq.droppedVideoFrames;
+    q.total = pq.totalVideoFrames;
+  }
+  const jumps = g.el._edgeJumps || 0;
+  if (jumps > q.jumps) why.push('fell behind');
+  q.jumps = jumps;
+  if (q.net) why.push(q.net);
+  q.net = '';
+  q.poor.push(why.length ? 1 : 0);
+  q.why.push(why);
+  if (q.poor.length > QUALITY_UP_MAX_S) { q.poor.shift(); q.why.shift(); }
+  if (q.upHeld !== null && ++q.upHeld >= QUALITY_HOLD_S) { q.wait = QUALITY_UP_AFTER_S; q.upHeld = null; }
+  _qualityNet(g);
+  if (qualityChoice(g.camId) !== 'auto' || g.switching) return;
+  const to = _qualityStep(q);
+  if (to < 0) return;
+  if (to > q.pos) {
+    // A level reached by stepping up that fails again soon: wait longer next time.
+    if (q.upHeld !== null) q.wait = Math.min(q.wait * 2, QUALITY_UP_MAX_S);
+    _qualityGo(g, to, true, _qualityWhy(q), false);
+  } else {
+    _qualityGo(g, to, true, 'steady for ' + q.wait + ' s, trying the better stream', true);
+  }
+}
+function _qualityReport(camId, from, to, auto, why) {
+  try {
+    fetch(BASE + '/api/live_diag', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({camera_id: camId, where: 'enhanced view',
+                            diag: {kind: 'quality', from: from ? _qualityLabel(from) : '',
+                                   to: _qualityLabel(to), auto: !!auto, why: String(why || '')}})})
+      .catch(() => {});
+  } catch (e) {}
+}
+// Move Enhanced View to another level: a new player on that stream, with
+// the last picture shown until the new stream's first one.
+async function _qualityGo(g, pos, auto, why, up) {
+  const q = g.q, lv = q && q.levels[pos];
+  if (!lv || g.switching) return;
+  g.switching = true;
+  const info = await _go2rtcStreamInfo(g.camId, lv.profile);
+  g.switching = false;
+  if (_go2rtc !== g || g.session !== _focusSession) return;
+  if (!info || !info.ok) {
+    q.skip[pos] = true;
+    console.info('[AnyCam] quality ' + _qualityLabel(lv) + ' not available for ' + g.camId + ': '
+                 + ((info && info.reason) || 'no answer'));
+    if (!auto) showToast(_qualityLabel(lv) + ' is not available now: ' + ((info && info.reason) || 'no answer'), true);
+    _qualityMenu();
+    return;
+  }
+  _qualityReport(g.camId, q.levels[q.pos], lv, auto, why);
+  const next = _qualityState(q.levels, pos, q.wait);
+  next.skip = q.skip;
+  next.back = q.pos;
+  next.upHeld = up ? 0 : null;
+  _qualityMemo[g.camId] = {pos, wait: next.wait, at: Date.now()};
+  try { g.el._keepPicture(); next.poster = g.el.video && g.el.video.poster; } catch (e) {}
+  const camId = g.camId, cam = g.cam, session = g.session;
+  _go2rtcUnmount();
+  _go2rtcMount(camId, cam, info, session, false, next);
+  _focusLoadingNote((auto ? 'Automatic: ' : '') + 'switching to ' + _qualityLabel(lv) + '…');
+}
+// A level that gave no first picture after a switch: back to the level
+// before, and skip this one for the rest of the visit. False on the first
+// level of an open, which goes to Basic quality as before.
+function _qualityBack(g, reason) {
+  const q = g.q;
+  if (!q || q.back === null || q.back === q.pos || !q.levels[q.back]) return false;
+  console.warn('[AnyCam] ' + _qualityLabel(q.levels[q.pos]) + ' gave no picture for ' + g.camId
+               + ' (' + reason + ') — back to ' + _qualityLabel(q.levels[q.back]));
+  q.skip[q.pos] = true;
+  const back = q.back;
+  q.back = null;
+  _qualityGo(g, back, qualityChoice(g.camId) === 'auto',
+             _qualityLabel(q.levels[q.pos]) + ' gave no picture: ' + reason, false);
+  return true;
+}
+function _qualityMenu() {
+  const box = document.getElementById('focus-quality-box');
+  const sel = document.getElementById('focus-quality');
+  if (!box || !sel) return;
+  const g = _go2rtc, q = g && g.q;
+  if (!q) { box.style.display = 'none'; return; }
+  box.style.display = '';
+  const choice = qualityChoice(g.camId);
+  const cur = q.levels[q.pos];
+  const opts = [['auto', 'Automatic' + (choice === 'auto' && cur ? ' (' + cur.name + ')' : '')]]
+    .concat(q.levels.map((lv, i) => [String(lv.profile), _qualityLabel(lv) + (q.skip[i] ? ' (no picture)' : '')]));
+  const html = opts.map(o => '<option value="' + o[0] + '">' + esc(o[1]) + '</option>').join('');
+  if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
+  sel.value = choice === 'auto' ? 'auto' : String(choice);
+}
+function qualitySet(v) {
+  const g = _go2rtc, q = g && g.q;
+  if (!q) return;
+  const choice = v === 'auto' ? 'auto' : parseInt(v, 10);
+  const pos = choice === 'auto' ? 0 : q.levels.findIndex(lv => lv.profile === choice);
+  if (pos < 0) return;
+  if (choice === 'auto') { q.wait = QUALITY_UP_AFTER_S; q.skip = {}; }
+  else delete q.skip[pos];
+  _qualityStore(g.camId, choice);
+  showToast('Quality for this camera on this device: '
+            + (choice === 'auto' ? 'Automatic' : _qualityLabel(q.levels[pos])));
+  if (pos !== q.pos) _qualityGo(g, pos, false, choice === 'auto' ? 'Automatic chosen: best stream first'
+                                                                 : 'chosen in the Quality menu', false);
+  _qualityMenu();
 }
 function _livePlayReport(camId, where, diag) {
   if (!diag) return;
@@ -1668,7 +1832,7 @@ function _go2rtcLoadPlayer() {
           this.video.muted    = true;
           // 2.6.5: an empty poster. Without one, Android WebView (the HA
           // app) draws a large gray play icon until the first frame.
-          this.video.poster   = FOCUS_BLANK_POSTER;
+          this.video.poster   = this.anycamPoster || FOCUS_BLANK_POSTER;   // 4.5.0 (C37): a switch keeps the picture
           this.video.addEventListener('playing', () => { this._emit('playing'); this._playDiagLater(); });
           // 3.7.5-rc1.0 (B47): the browser's own reason when it cannot use the stream
           this.video.addEventListener('error', () => {
@@ -1772,7 +1936,10 @@ function _go2rtcLoadPlayer() {
             try {
               if (!v || !v.buffered.length || v.paused) return;
               const end = v.buffered.end(v.buffered.length - 1);
-              if (end - v.currentTime > LIVE_BEHIND_MAX_S) v.currentTime = end - 0.3;
+              if (end - v.currentTime > LIVE_BEHIND_MAX_S) {
+                v.currentTime = end - 0.3;
+                this._edgeJumps = (this._edgeJumps || 0) + 1;   // 4.5.0 (C37): a poor second
+              }
             } catch (e) {}
           }, 1000);
         }
@@ -1862,7 +2029,7 @@ function _readableLiveError(reason) {
     // read as H.265.
     const cam = r.split(/codecs not matched/i)[1].split('=>')[0];
     if (/H26?5|hevc/i.test(cam)) return 'this browser cannot play H.265 video';
-    if (/JPEG/i.test(cam)) return 'this camera sends MJPEG video, which live view cannot play';
+    if (/JPEG/i.test(cam)) return 'this camera sends MJPEG video, which the browser player cannot play';
     return "this browser cannot play this camera's video format";
   }
   if (/ICE|webrtc\/offer|webrtc\/answer/i.test(r)) return 'the live connection could not be set up';
@@ -1894,37 +2061,60 @@ async function _go2rtcTryFocus(camId, cam, session) {
                  + ((info && info.reason) || 'no answer'));
     return false;
   }
-  // 3.0.1 (C10): an H.265 stream in a browser that cannot play H.265
-  if (_isH265(info.codec) && !_browserPlaysH265()) {
-    const alt = _h264ProfileIdx(cam);
-    if (alt < 0) {
+  // 4.5.0 (C37): the camera's streams as quality levels. 3.0.1 (C10): an
+  // H.265 stream in a browser that cannot play H.265 is no level here.
+  // Without the add-on's list (an older add-on), the camera's own profiles.
+  const own = ((cam && cam.stream_profiles) || []).map((p, i) => ({
+    profile: i, codec: String(p.stream_codec || '').toLowerCase(),
+    width: p.stream_width, height: p.stream_height}));
+  const levels = _qualityLevels(info.levels || (own.length ? own
+    : [{profile: 0, codec: info.codec, width: cam.stream_width, height: cam.stream_height}]));
+  const codec0 = info.codec;
+  let q = null;
+  if (!levels.length) {
+    if (_isH265(info.codec) && !_browserPlaysH265()) {
       console.info('[AnyCam] live view not used for ' + camId + ': H.265 not playable here');
-      showToast(_h265Help() + ' Using the classic view.', true);
+      showToast(_h265Help() + BASIC_NOTE, true);
       return false;
     }
-    info = await _go2rtcStreamInfo(camId, alt);
-    if (session !== _focusSession) return true;
-    if (!info || !info.ok) return false;
-    showToast("This browser cannot play H.265 video, so live view plays the camera's H.264 stream.", false);
+    // MJPEG and the like: profile 0 as before; it fails, then Basic quality
+  } else {
+    const choice = qualityChoice(camId), memo = _qualityMemo[camId];
+    let pos = 0;
+    if (choice !== 'auto') pos = Math.max(0, levels.findIndex(lv => lv.profile === choice));
+    else if (memo && Date.now() - memo.at < QUALITY_REMEMBER_MS && memo.pos < levels.length) pos = memo.pos;
+    q = _qualityState(levels, pos, choice === 'auto' && memo ? memo.wait : 0);
+    if (levels[pos].profile !== 0) {
+      info = await _go2rtcStreamInfo(camId, levels[pos].profile);
+      if (session !== _focusSession) return true;
+      if (!info || !info.ok) return false;
+    }
+    if (levels[0].profile !== 0 && _isH265(codec0) && !_browserPlaysH265())
+      showToast("This browser cannot play H.265 video, so Enhanced View plays the camera's H.264 stream.", false);
+    _qualityReport(camId, null, levels[pos], choice === 'auto',
+                   choice === 'auto' ? (pos ? 'opened on the level it last stepped down to' : 'opened on the best stream')
+                                     : 'opened on the level chosen in the Quality menu');
   }
   _focusCamId  = camId;
   _focusEngine = 'go2rtc';
   await fetch(BASE + '/snap/focus/' + camId + '?engine=go2rtc',
               {method: 'POST'}).catch(() => {});
   if (session !== _focusSession) return true;
-  _go2rtcMount(camId, cam, info, session);
+  _go2rtcMount(camId, cam, info, session, false, q);
   return true;
 }
 
 // rtcOnly (3.7.3, B45): the second try, WebRTC and video only.
-function _go2rtcMount(camId, cam, info, session, rtcOnly) {
+// q (4.5.0, C37): the quality state, or null for a camera with no level.
+function _go2rtcMount(camId, cam, info, session, rtcOnly, q) {
   const img  = document.getElementById('focus-img');
   const wrap = document.getElementById('focus-video');
   img.style.display  = 'none';
   wrap.innerHTML     = '';
   wrap.style.display = 'block';
   const el = document.createElement('anycam-video');
-  el.mode  = rtcOnly ? 'webrtc' : liveModeNow();          // 4.1.2 (C35)
+  if (q && q.poster) el.anycamPoster = q.poster;     // 4.5.0 (C37): the last picture
+  el.mode  = rtcOnly ? 'webrtc' : LIVE_MODE;
   el.media = rtcOnly ? 'video' : 'video,audio';    // 3.2.0 (C5): sound too; it starts muted
   _go2rtc = {
     el, camId, cam, session, rtcOnly: !!rtcOnly,
@@ -1932,6 +2122,7 @@ function _go2rtcMount(camId, cam, info, session, rtcOnly) {
     codec: String(info.codec || cam.stream_codec || '').toUpperCase(),
     played: false, closes: 0, modes: [], errs: {},
     mode: 'connecting', lastFrames: 0, fps: null,
+    q: q || null, switching: false,
   };
   el.onanycam = (kind, value) => _go2rtcEvent(session, kind, value);
   wrap.appendChild(el);
@@ -1966,9 +2157,9 @@ function _go2rtcRetryWebRTC(session) {
   console.info('[AnyCam] no picture in Enhanced View for ' + g.camId + ' — trying WebRTC, video only');
   _liveFailReport(g.camId, 'enhanced view retry',
                   'no video within ' + (GO2RTC_FIRST_FRAME_MS / 1000) + ' s over MSE');
-  const camId = g.camId, cam = g.cam, info = {stream: g.stream, codec: g.codec};
+  const camId = g.camId, cam = g.cam, info = {stream: g.stream, codec: g.codec}, q = g.q;
   _go2rtcUnmount();
-  _go2rtcMount(camId, cam, info, session, true);
+  _go2rtcMount(camId, cam, info, session, true, q);
   return true;
 }
 
@@ -1985,7 +2176,6 @@ function _go2rtcEvent(session, kind, value) {
   } else if (kind === 'webrtc-diag') {
     _liveDiagReport(g.camId, 'enhanced view', value);      // 3.8.2 (B62)
   } else if (kind === 'play-diag') {
-    _liveAutoCheck(value);                                  // 4.1.2 (C35)
     _livePlayReport(g.camId, 'enhanced view', value);      // 3.9.0 (B62)
   } else if (kind === 'decode') {
     console.warn('[AnyCam] live view: the browser cannot use the stream: ' + value);
@@ -2038,6 +2228,7 @@ function _go2rtcStats(session) {
   // The counter restarts when VideoRTC swaps MSE for WebRTC; skip that tick.
   g.fps = delta >= 0 ? delta : null;
   if (!g.played && _videoHasFrame(v)) _go2rtcPlayed(g);
+  _qualitySample(g);                 // 4.5.0 (C37)
   _go2rtcUpdateInfo();
 }
 
@@ -2048,11 +2239,15 @@ function _go2rtcUpdateInfo() {
   const v = g.el.video;
   const res = (v && v.videoWidth) ? v.videoWidth + 'x' + v.videoHeight : '…';
   const fps = (g.played && g.fps !== null) ? g.fps + ' fps' : '…';
-  const label = g.played ? g.mode : 'connecting…';
+  // 4.5.0 (C37): named by quality; how it travels only in the tooltip
+  const lv = g.q && g.q.levels[g.q.pos];
+  const how = !g.q ? '' : qualityChoice(g.camId) === 'auto' ? ' · automatic' : ' · chosen';
   infoEl.innerHTML =
-    esc(displayName(g.cam)) + ' — <b>Live (' + esc(label) + '):</b> '
-    + res + ' · ' + fps + (g.codec ? ' · ' + esc(g.codec) : '');
+    esc(displayName(g.cam)) + ' — <b>' + esc(lv ? lv.name : 'Full') + (g.played ? '' : ' (connecting…)')
+    + ':</b> ' + res + ' · ' + fps + (g.codec ? ' · ' + esc(g.codec) : '') + how;
+  infoEl.title = g.played ? 'Plays over ' + g.mode : '';
   _liveSoundButton();
+  _qualityMenu();
 }
 
 /* ── 3.2.0 (C5): sound in live view ──────────────────────────────────────
@@ -2130,6 +2325,7 @@ function _go2rtcUnmount() {
 // Leave live view for the classic engine inside the same focus session.
 function _go2rtcToClassic(camId, cam, message, isError) {
   _go2rtcUnmount();
+  _qualityMenu();                          // 4.5.0 (C37): no menu in Basic quality
   _focusEngine = 'legacy';
   if (message) showToast(message, !!isError);
   _startFocusPoll(camId, cam);
@@ -2140,8 +2336,9 @@ function _go2rtcToClassic(camId, cam, message, isError) {
 function _go2rtcFail(session, reason, remember) {
   const g = _go2rtc;
   if (!g || g.session !== session) return;
+  if (_qualityBack(g, reason)) return;     // 4.5.0 (C37)
   console.warn('[AnyCam] live view failed for ' + g.camId + ': ' + reason
-               + ' — using the classic view');
+               + ' — Basic quality');
   if (remember) _go2rtcDeclined[g.camId] = reason;
   _liveFailReport(g.camId, 'enhanced view', reason);
   // 3.0.1 (C10): readable text, and the fix when the browser cannot play H.265
@@ -2149,7 +2346,7 @@ function _go2rtcFail(session, reason, remember) {
   const help = readable === 'this browser cannot play H.265 video' ? ' ' + _h265Help()
              : /^no video within/.test(readable) ? ' ' + _noVideoHelp(readable) : '';
   _go2rtcToClassic(g.camId, g.cam,
-                   'Live view unavailable (' + readable + ') — using the classic view.' + help, true);
+                   'Full-quality video unavailable (' + readable + ').' + BASIC_NOTE + help, true);
 }
 
 // 3.0.1 (C20): the Classic button is gone. The classic view stays as the
@@ -2319,7 +2516,7 @@ async function _cardLiveStart(camId) {
   if (_cardLive[camId] !== st) return;
   const el = document.createElement('anycam-video');
   el.className = 'card-live';
-  el.mode  = liveModeNow();                                 // 4.1.2 (C35)
+  el.mode  = LIVE_MODE;
   el.media = 'video';
   el.visibilityThreshold = 0.01;   // read once, when the player is first attached
   el.style.opacity = '0';          // not display:none: that reads as off screen
@@ -2482,7 +2679,6 @@ function _cardLiveEvent(camId, st, kind, value) {
   } else if (kind === 'webrtc-diag') {
     _liveDiagReport(camId, 'card', value);                 // 3.8.2 (B62)
   } else if (kind === 'play-diag') {
-    _liveAutoCheck(value);                                  // 4.1.2 (C35)
     _livePlayReport(camId, 'card', value);                 // 3.9.0 (B62)
   } else if (kind === 'decode') {
     if (st.played || st.repairTried || !DESCRIPTION_ERROR_RE.test(value || '')) return;
@@ -2596,7 +2792,7 @@ function _qualitySwitch(camId, state) {
     : '<label class="qswitch" title="Switch to a lower resolution but smoother video stream">'
       + '<span class="qrow"><input type="checkbox" id="quality-switch"'
       + (state === 'on' || state === 'failed' ? ' checked' : '')
-      + ' onchange="setQualitySwitch(' + jsArg(camId) + ', this.checked)"> Quality Switch</span>'
+      + ' onchange="setQualitySwitch(' + jsArg(camId) + ', this.checked)"> Smoother stream</span>'
       + (state === 'failed'
          ? '<span class="qsub qfail">The smoother stream gave no picture, so this view stays at full size</span>'
          : '<span class="qsub">Switch to a lower resolution but smoother video stream</span>')
@@ -2672,12 +2868,14 @@ async function _startFocusPoll(camId, cam) {
     const httpMode    = _lastSnapMode === 'http';
     const showAdapted = !httpMode
       && typeof CFG_ADAPTIVE_QUALITY !== 'undefined' && CFG_ADAPTIVE_QUALITY;
+    // 4.5.0 (C37): "Basic": the add-on decodes the stream and sends pictures
     infoEl.innerHTML =
       name + ' — ' +
-      '<b>Actual Feed:</b> ' + realRes + ' · ' + realFps +
+      '<b>Basic:</b> ' + realRes + ' · ' + realFps +
       (showAdapted
-        ? ' &nbsp;<b>Adapted Quality:</b> ' + stepRes + ' · ' + stepFpsS
+        ? ' · adapting to ' + stepRes + ' · ' + stepFpsS
         : '');
+    infoEl.title = 'Converted by the add-on, because this browser cannot play the camera\'s own video';
   }
 
   // Fetch-based polling at 60ms. X-Frame-Count tells us when a new frame
@@ -4874,7 +5072,8 @@ async function haRestart() {
 
 /* ── Init ──────────────────────────────────────────────────────────────────── */
 (async () => {
-  _liveModeShow();                          // 4.1.2 (C35): this device's live mode
+  // 4.5.0 (C37): the Live menu is gone; its keys in this browser too
+  try { localStorage.removeItem('anycam-live-mode'); localStorage.removeItem('anycam-live-auto-mse'); } catch (e) {}
   await loadCameras();
   haStatusCheck();
   const s = await (await fetch(BASE + '/api/scan/status')).json();

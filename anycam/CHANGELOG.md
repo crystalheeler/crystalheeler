@@ -1,3 +1,23 @@
+## 4.5.0
+
+Enhanced View picks the best quality for each camera by itself, and steps down only when the video stays poor.
+
+### New
+
+- **Automatic quality in Enhanced View.** A camera's own streams are its quality levels: High (the main stream), Low (the sub-stream), and Medium when a camera has three. Enhanced View starts on the best one your browser plays. If the video stays poor for 10 seconds out of 15 (no new pictures, pictures dropped, lost packets, freezes, or falling behind), it steps down one level, so a short drop-out changes nothing. After a minute of steady video it tries the better level again; if that one fails again soon, it waits longer before the next try, up to 10 minutes. The add-on does no extra work: every level is the camera's own stream, decoded by your device. Each change is written to the add-on log (LIVE-QUALITY).
+- **A Quality menu** in Enhanced View's bar: Automatic, or one level by hand, kept per camera in this browser. Automatic shows the level it is on, for example "Automatic (High)".
+
+### Changed
+
+- **No more "live view" and "classic view".** The bar names the quality instead: High, Low, or Full for a camera with one stream. When your browser cannot play a camera's own video (an MJPEG camera, or H.265 in a browser without it), Enhanced View shows **Basic** quality, converted by the add-on, as before.
+- **The Live menu is gone** (Automatic, WebRTC, Remote). The player still uses MSE by itself when WebRTC cannot connect, and still jumps to live when it falls behind. In Basic quality the Quality Switch is now called "Smoother stream".
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.4.8
 
 Enhanced View names the right reason when an MJPEG camera falls back to the classic view.
