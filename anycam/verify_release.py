@@ -239,7 +239,8 @@ CONTRACTS = {
     # CrystalHeeler's design A): ffmpeg, for copy sources; 3.7.5-rc1.0 (B49,
     # CrystalHeeler's A2): exec, which ffmpeg sources run through. Both rest
     # on the API password required from every caller, local ones included.
-    "_go2rtc_config":        ['{"modules": ["api", "ws", "rtsp", "webrtc", "mp4", "ffmpeg", "exec"]}',
+    # 4.6.0 (C21): and mjpeg, for the player's mjpeg mode (MJPEG cameras).
+    "_go2rtc_config":        ['{"modules": ["api", "ws", "rtsp", "webrtc", "mp4", "mjpeg", "ffmpeg", "exec"]}',
                               '"username": GO2RTC_API_USER, "password": _GO2RTC_API_PASS',
                               '"local_auth": True',
                               # 3.3.0 (C4): the RTSP server on 127.0.0.1, with a password

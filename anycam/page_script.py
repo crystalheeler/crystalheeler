@@ -9,7 +9,6 @@ plan E1, stage 1); the script is unchanged.
 PAGE_SCRIPT = r"""
 const BASE = '___BASE___';
 const CFG_UNRESTRICTED_BROWSER = ___UNRESTRICTED___;
-const CFG_ADAPTIVE_QUALITY     = ___ADAPTIVE_QUALITY___;
 const STORAGE_UNRESTRICTED = ___UNRESTRICTED___;
 const COG_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
   + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/>'
@@ -1384,8 +1383,9 @@ async function resetCamSettings() {
 
 /* ── go2rtc live view (2.6.3, Tier 2) ──────────────────────────────────────
  * Enhanced View plays through the bundled
- * go2rtc: WebRTC or MSE, passed through with no decode on the Pi. The
- * classic JPEG path (_startFocusPoll) is untouched and is the fallback.
+ * go2rtc: WebRTC or MSE, passed through with no decode on the Pi; an
+ * MJPEG camera as pictures (4.6.0). Basic quality (_startFocusBasic, the
+ * card's pictures) is the fallback.
  *
  * AnyCamVideo subclasses go2rtc's VideoRTC, the extension pattern go2rtc
  * documents in www/video-stream.js; www/video-rtc.js itself is vendored
@@ -1397,7 +1397,7 @@ async function resetCamSettings() {
  * wrong — an unplayable codec, or a proxy that kills the socket, would
  * look exactly like the freeze-and-resume symptom this work exists to
  * remove. So until the first frame this code decides, and falls back to
- * the classic view after GO2RTC_FIRST_FRAME_MS with no video, after two
+ * Basic quality after GO2RTC_FIRST_FRAME_MS with no video, after two
  * unexpected socket closes, or once every attempted mode has errored.
  * After the first frame it never falls back on its own.
  *
@@ -1419,6 +1419,7 @@ const GO2RTC_FIRST_FRAME_MS = 15000;
 // width 1280, readyState 1, 0 frames, black for good), and Firefox fires
 // 'playing' with no frame (Enhanced View: "Live (MSE): … · 0 fps").
 function _videoHasFrame(v) {
+  if (v && v.anycamJpeg) return v.anycamJpeg.frames > 0;   // 4.6.0 (C21): MJPEG pictures
   if (!v || !(v.videoWidth > 0)) return false;
   const q = (typeof v.getVideoPlaybackQuality === 'function') ? v.getVideoPlaybackQuality() : null;
   const frames = q ? q.totalVideoFrames : (v.webkitDecodedFrameCount || 0);
@@ -1567,7 +1568,8 @@ const QUALITY_SLOW = 0.4;           // under this share of the usual rate
 const QUALITY_MIN_FPS = 3;          // a slower camera is not judged by its rate
 const LIVE_BEHIND_MAX_S = 2.0;      // MSE: further behind than this jumps to live
 const LIVE_MODE = 'webrtc,mse';     // VideoRTC: WebRTC, MSE when WebRTC cannot connect
-const BASIC_NOTE = ' Showing Basic quality, converted by the add-on.';
+// 4.6.0 (C21): plain words; the owner found "Basic quality, converted" meaningless
+const SNAPSHOT_NOTE = " Showing the add-on's snapshots of this camera instead.";
 const _qualityMemo = {};            // camId -> {pos, wait, at}: this page's last automatic level
 
 function _qualityChoices() {
@@ -1590,7 +1592,6 @@ function _qualityStore(camId, v) {
 }
 function _qualityPlayable(lv) {
   const c = String((lv && lv.codec) || '').toLowerCase();
-  if (/jpe?g/.test(c)) return false;            // MJPEG: Basic quality (4.5.0)
   return !(_isH265(c) && !_browserPlaysH265());
 }
 // The levels this browser plays, best first, with their names.
@@ -1800,13 +1801,13 @@ let _go2rtc          = null;   // live session state; see _go2rtcMount
 let _go2rtcWatchdog  = null;
 let _go2rtcStatsTid  = null;
 let _go2rtcPlayer    = null;   // Promise<boolean>: player module loaded
-let _focusEngine     = null;   // 'go2rtc' | 'legacy' | null
+let _focusEngine     = null;   // 'go2rtc' | 'basic' | null
 let _focusSession    = 0;      // bumped on every open and close
 // Cameras whose browser cannot play the stream, camId -> reason. Only a
 // codec or mode error is remembered: it fails the same way on every open
 // and would show the same red message each time. A timeout or a dropped
 // connection is not remembered (2.6.5): the HA app keeps this page open
-// for days, and in 2.6.3 one slow start kept a camera on the classic view
+// for days, and in 2.6.3 one slow start kept a camera on the old JPEG view
 // until the page was reloaded.
 const _go2rtcDeclined = {};
 
@@ -1869,6 +1870,25 @@ function _go2rtcLoadPlayer() {
           };
           this._emit('open', modes);
           return modes;
+        }
+        // 4.6.0 (C21): an MJPEG camera plays through go2rtc as pictures, each
+        // set as the video's poster. Count them and read their size, since the
+        // video element itself never has a frame.
+        onmjpeg() {
+          super.onmjpeg();
+          const show = this.ondata, v = this.video;
+          const j = v.anycamJpeg = {frames: 0, w: 0, h: 0};
+          this.ondata = data => {
+            show(data);
+            j.frames++;
+            if (j.frames === 1 || j.frames % 50 === 0) {
+              const im = new Image();
+              im.onload = () => { j.w = im.naturalWidth; j.h = im.naturalHeight; };
+              im.src = v.poster;
+            }
+            if (j.frames === 1) this._emit('playing');
+          };
+          this._emit('mode', 'MJPEG');
         }
         // 3.7.1 (B27): a page hidden for less than LIVE_HIDDEN_GRACE_MS keeps
         // its streams, so coming back from another program shows live video at
@@ -1969,7 +1989,7 @@ function _go2rtcLoadPlayer() {
     }
     return true;
   }).catch(err => {
-    console.warn('[AnyCam] live view player did not load — classic view only:', err);
+    console.warn('[AnyCam] live view player did not load — Basic quality only:', err);
     return false;
   });
   return _go2rtcPlayer;
@@ -2029,7 +2049,7 @@ function _readableLiveError(reason) {
     // read as H.265.
     const cam = r.split(/codecs not matched/i)[1].split('=>')[0];
     if (/H26?5|hevc/i.test(cam)) return 'this browser cannot play H.265 video';
-    if (/JPEG/i.test(cam)) return 'this camera sends MJPEG video, which the browser player cannot play';
+    if (/JPEG/i.test(cam)) return "go2rtc could not pass this camera's MJPEG stream through";
     return "this browser cannot play this camera's video format";
   }
   if (/ICE|webrtc\/offer|webrtc\/answer/i.test(r)) return 'the live connection could not be set up';
@@ -2049,7 +2069,7 @@ async function _go2rtcStreamInfo(camId, profIdx) {
 
 // Try to open Enhanced View on go2rtc. Returns true when this call handled
 // the session (playing, or the session was closed meanwhile); false means
-// the caller should use the classic view.
+// the caller should use Basic quality.
 async function _go2rtcTryFocus(camId, cam, session) {
   if (_go2rtcDeclined[camId]) return false;
   if (!(await _go2rtcLoadPlayer())) return false;
@@ -2074,10 +2094,10 @@ async function _go2rtcTryFocus(camId, cam, session) {
   if (!levels.length) {
     if (_isH265(info.codec) && !_browserPlaysH265()) {
       console.info('[AnyCam] live view not used for ' + camId + ': H.265 not playable here');
-      showToast(_h265Help() + BASIC_NOTE, true);
+      showToast(_h265Help() + SNAPSHOT_NOTE, true);
       return false;
     }
-    // MJPEG and the like: profile 0 as before; it fails, then Basic quality
+    // No level this browser plays: profile 0 as before; it fails, then Basic quality
   } else {
     const choice = qualityChoice(camId), memo = _qualityMemo[camId];
     let pos = 0;
@@ -2114,8 +2134,11 @@ function _go2rtcMount(camId, cam, info, session, rtcOnly, q) {
   wrap.style.display = 'block';
   const el = document.createElement('anycam-video');
   if (q && q.poster) el.anycamPoster = q.poster;     // 4.5.0 (C37): the last picture
-  el.mode  = rtcOnly ? 'webrtc' : LIVE_MODE;
-  el.media = rtcOnly ? 'video' : 'video,audio';    // 3.2.0 (C5): sound too; it starts muted
+  // 4.6.0 (C21): an MJPEG stream goes to the browser as pictures, not decoded on the Pi
+  const lvCodec = (q && q.levels[q.pos] && q.levels[q.pos].codec) || info.codec || cam.stream_codec || '';
+  const jpeg = /jpe?g/i.test(String(lvCodec));
+  el.mode  = jpeg ? 'mjpeg' : rtcOnly ? 'webrtc' : LIVE_MODE;
+  el.media = (rtcOnly || jpeg) ? 'video' : 'video,audio';    // 3.2.0 (C5): sound too; it starts muted
   _go2rtc = {
     el, camId, cam, session, rtcOnly: !!rtcOnly,
     stream: info.stream,
@@ -2146,12 +2169,12 @@ function _go2rtcMount(camId, cam, info, session, rtcOnly, q) {
 // 3.7.3 (B45): Firefox played the Lorex H.265 channels over WebRTC in the
 // cards (video only) but not over MSE, which VideoRTC picks when Enhanced
 // View asks for sound too. With no picture in GO2RTC_FIRST_FRAME_MS, try
-// once more over WebRTC with video only, before the classic view.
+// once more over WebRTC with video only, before Basic quality.
 function _go2rtcRetryWebRTC(session) {
   const g = _go2rtc;
   // 3.7.4 (B46): only when MSE received the stream. With no stream at all
   // (the camera failed), a WebRTC try fails too and only delays the
-  // classic view (the Microseven, 2026-10-06: 4 s for nothing).
+  // Basic quality (the Microseven, 2026-10-06: 4 s for nothing).
   if (!g || g.session !== session || g.rtcOnly || g.mode !== 'MSE'
       || !g.modes.includes('webrtc')) return false;
   console.info('[AnyCam] no picture in Enhanced View for ' + g.camId + ' — trying WebRTC, video only');
@@ -2186,7 +2209,7 @@ function _go2rtcEvent(session, kind, value) {
       if (!switched || !_go2rtc || _go2rtc.session !== session) return;
       _go2rtcUnmount();
       _go2rtcTryFocus(camId, cam, session).then(ok => {
-        if (!ok && session === _focusSession) _go2rtcToClassic(camId, cam, '', false);
+        if (!ok && session === _focusSession) _focusBasic(camId, cam, '', false);
       });
     });
   } else if (kind === 'error') {
@@ -2222,7 +2245,8 @@ function _go2rtcStats(session) {
   if (!g || g.session !== session || !g.el.video) return;
   const v = g.el.video;
   const q = (typeof v.getVideoPlaybackQuality === 'function') ? v.getVideoPlaybackQuality() : null;
-  const frames = q ? q.totalVideoFrames : (v.webkitDecodedFrameCount || 0);
+  const frames = v.anycamJpeg ? v.anycamJpeg.frames    // 4.6.0 (C21)
+               : q ? q.totalVideoFrames : (v.webkitDecodedFrameCount || 0);
   const delta = frames - g.lastFrames;
   g.lastFrames = frames;
   // The counter restarts when VideoRTC swaps MSE for WebRTC; skip that tick.
@@ -2237,7 +2261,9 @@ function _go2rtcUpdateInfo() {
   if (!g) return;
   const infoEl = document.getElementById('focus-info');
   const v = g.el.video;
-  const res = (v && v.videoWidth) ? v.videoWidth + 'x' + v.videoHeight : '…';
+  const j = v && v.anycamJpeg;
+  const res = (j && j.w) ? j.w + 'x' + j.h
+            : (v && v.videoWidth) ? v.videoWidth + 'x' + v.videoHeight : '…';
   const fps = (g.played && g.fps !== null) ? g.fps + ' fps' : '…';
   // 4.5.0 (C37): named by quality; how it travels only in the tooltip
   const lv = g.q && g.q.levels[g.q.pos];
@@ -2322,13 +2348,13 @@ function _go2rtcUnmount() {
   if (img) img.style.display = '';
 }
 
-// Leave live view for the classic engine inside the same focus session.
-function _go2rtcToClassic(camId, cam, message, isError) {
+// Leave the camera's own video for Basic quality inside the same focus session.
+function _focusBasic(camId, cam, message, isError) {
   _go2rtcUnmount();
   _qualityMenu();                          // 4.5.0 (C37): no menu in Basic quality
-  _focusEngine = 'legacy';
+  _focusEngine = 'basic';
   if (message) showToast(message, !!isError);
-  _startFocusPoll(camId, cam);
+  _startFocusBasic(camId, cam);
 }
 
 // remember: true only for a failure that repeats on every open (see
@@ -2338,24 +2364,19 @@ function _go2rtcFail(session, reason, remember) {
   if (!g || g.session !== session) return;
   if (_qualityBack(g, reason)) return;     // 4.5.0 (C37)
   console.warn('[AnyCam] live view failed for ' + g.camId + ': ' + reason
-               + ' — Basic quality');
+               + ' — snapshots');
   if (remember) _go2rtcDeclined[g.camId] = reason;
   _liveFailReport(g.camId, 'enhanced view', reason);
   // 3.0.1 (C10): readable text, and the fix when the browser cannot play H.265
   const readable = _readableLiveError(reason);
   const help = readable === 'this browser cannot play H.265 video' ? ' ' + _h265Help()
              : /^no video within/.test(readable) ? ' ' + _noVideoHelp(readable) : '';
-  _go2rtcToClassic(g.camId, g.cam,
-                   'Full-quality video unavailable (' + readable + ').' + BASIC_NOTE + help, true);
+  _focusBasic(g.camId, g.cam,
+                   "The camera's video did not start (" + readable + ').' + SNAPSHOT_NOTE + help, true);
 }
 
-// 3.0.1 (C20): the Classic button is gone. The classic view stays as the
-// automatic fallback (_go2rtcFail, openFocus).
-
 /* ── Enhanced View loading message (2.6.5) ───────────────────────────────
- * Shown from open until the first frame of this session, in both engines.
- * The classic view hides its picture meanwhile: until the new stream
- * delivers, the server holds only the card's small thumbnail frame. */
+ * Shown from open until the first frame of this session, in both engines. */
 function _focusLoading(on) {
   const el = document.getElementById('focus-loading');
   if (!el) return;
@@ -2516,7 +2537,9 @@ async function _cardLiveStart(camId) {
   if (_cardLive[camId] !== st) return;
   const el = document.createElement('anycam-video');
   el.className = 'card-live';
-  el.mode  = LIVE_MODE;
+  // 4.6.0 (C21): an MJPEG camera's pictures go to the card as they are, not decoded on the Pi
+  const camC = (typeof cameras !== 'undefined' && cameras.find(c => c.id === camId)) || {};
+  el.mode  = /jpe?g/i.test(String(info.codec || camC.stream_codec || '')) ? 'mjpeg' : LIVE_MODE;
   el.media = 'video';
   el.visibilityThreshold = 0.01;   // read once, when the player is first attached
   el.style.opacity = '0';          // not display:none: that reads as off screen
@@ -2769,276 +2792,70 @@ async function openFocus(camId) {
   _focusLoading(true);
   _focusLandscapeSync();
   cardLivePauseAll(true);   // 2.6.6: one stream at a time on the viewing device
-  // 2.6.3: live view through go2rtc first; the classic view when go2rtc is
+  // 2.6.3: live view through go2rtc first; Basic quality when go2rtc is
   // not ready, cannot serve this camera, or this browser cannot play it.
   if (await _go2rtcTryFocus(camId, cam, session)) return;
   if (session !== _focusSession) return;
-  _focusEngine = 'legacy';
-  _startFocusPoll(camId, cam);
+  _focusEngine = 'basic';
+  _startFocusBasic(camId, cam);
 }
 
-/* ── 3.7.5-rc1.0 (B51): the classic view's Quality Switch ────────────────
- * Shown only when the camera has a sub-stream (header X-Quality-Switch:
- * "on" or "off"; empty means none). Off: full size, keyframes only when the
- * Pi cannot keep up. On: the sub-stream, smaller but at its full rate. */
-function _qualitySwitch(camId, state) {
-  const box = document.getElementById('focus-controls');
-  if (!box || box.dataset.quality === state) return;
-  box.dataset.quality = state;
-  box.dataset.sound = '';
-  // 3.7.5-rc2.0: "failed" — the sub-stream gave no picture, so the view
-  // stays at full size; the switch says so instead of doing nothing visible.
-  box.innerHTML = !state ? ''
-    : '<label class="qswitch" title="Switch to a lower resolution but smoother video stream">'
-      + '<span class="qrow"><input type="checkbox" id="quality-switch"'
-      + (state === 'on' || state === 'failed' ? ' checked' : '')
-      + ' onchange="setQualitySwitch(' + jsArg(camId) + ', this.checked)"> Smoother stream</span>'
-      + (state === 'failed'
-         ? '<span class="qsub qfail">The smoother stream gave no picture, so this view stays at full size</span>'
-         : '<span class="qsub">Switch to a lower resolution but smoother video stream</span>')
-      + '</label>';
-}
-
-async function setQualitySwitch(camId, smooth) {
-  const box = document.getElementById('focus-controls');
-  if (box) box.dataset.quality = smooth ? 'on' : 'off';
-  try {
-    await fetch(BASE + '/api/cameras/' + encodeURIComponent(camId) + '/quality_switch',
-                {method: 'POST', headers: {'Content-Type': 'application/json'},
-                 body: JSON.stringify({smooth: !!smooth})});
-  } catch (e) {}
-}
-
-async function _startFocusPoll(camId, cam) {
+/* ── 4.6.0 (C21): snapshots, the last resort ─────────────────────────────────────────
+ * When the browser cannot play any of the camera's streams, Enhanced View
+ * shows the pictures the add-on already makes for the camera's card. The
+ * add-on no longer decodes a full-size stream for Enhanced View: on the Pi
+ * that was slow, and every camera now has a stream a browser plays. */
+async function _startFocusBasic(camId, cam) {
   _focusCamId = camId;
-  const img   = document.getElementById('focus-img');
-  // 2.6.5: hide the picture until this session's stream delivers (see
-  // _focusLoading). Hidden before the POST: the server may answer with
-  // the card's last frame at any time after it.
-  let _ready = false;
+  const session = _focusSession;
+  const img = document.getElementById('focus-img');
+  img.style.display = '';
   img.style.visibility = 'hidden';
   _focusLoading(true);
-  // Tell server: enter focus mode (other cams throttle, this cam goes native res)
-  await fetch(BASE + '/snap/focus/' + camId, {method: 'POST'}).catch(() => {});
-
+  // Out of focus mode on the add-on, so the card's picture loop serves this camera.
+  await fetch(BASE + '/snap/focus', {method: 'DELETE'}).catch(() => {});
   const infoEl = document.getElementById('focus-info');
-  const codec  = (cam.stream_codec || '?').toUpperCase();
-  const name   = esc(displayName(cam));   // 2.6.6 (B4): innerHTML below
-
-  // Show placeholder until first real measurements arrive
-  infoEl.textContent = name + ' — loading…';
-
-  // Live measurement state.
-  // fetch() is used instead of Image() so we can read X-Frame-Count response
-  // header and only count frames that are actually new from ffmpeg.
-  // Polling with Image() measures delivery rate (~16fps), not production rate.
-  let _lastFrameCount = -1;   // server frame_count from last response
-  let _newFrames      = 0;    // new frames seen in current 1-second window
-  let _fpsWindowStart = performance.now();
-  let _liveFps        = null;
-  let _liveRes        = null;
-  let _stepRes        = null;  // current ladder tier resolution from X-Step-Res header
-  let _stepFps        = null;  // current ladder tier fps from X-Step-FPS header
-  let _prevBlobUrl    = null;
-  // 2.4.0-rc3.2: track snap_mode so we can show a one-time toast when
-  // the server transitions RTSP → HTTP-snap fallback. Without this the
-  // dropdown silently disables (the existing tooltip is hover-gated and
-  // most users never see it). null = first response, no transition yet.
-  let _lastSnapMode   = null;
-  // 2.4.0-rc3.3 Bug B fix: track stream status so we show "Connecting…" /
-  // "Switching transport…" toasts during the retry-cycle window where
-  // ffmpeg is crashing. Without this, the focus view appears frozen.
-  let _lastStreamStatus = null;
-
-  // Info bar format:
-  //   Name — Actual Feed: WxH · X fps  [Adapted Quality: WxH · fps]
-  // "Actual Feed"     = measured from actual received JPEG + frame count.
-  // "Adapted Quality" = current adaptive ladder tier from server headers.
-  //                     Only shown when adaptive_quality config is on OR
-  //                     the user has manually picked a resolution/fps tier.
-  function _updateInfoBar() {
-    const realRes  = _liveRes  || '…';
-    const realFps  = _liveFps  !== null ? _liveFps + ' fps' : 'measuring…';
-    const stepRes  = _stepRes  || '…';
-    const stepFpsS = _stepFps  !== null
-      ? (/^\d+$/.test(_stepFps) ? _stepFps + ' fps' : _stepFps)
-      : '…';
-    // Only show Adapted Quality when using ffmpeg (rtsp mode): in http
-    // fallback mode there is no quality ladder.
-    const httpMode    = _lastSnapMode === 'http';
-    const showAdapted = !httpMode
-      && typeof CFG_ADAPTIVE_QUALITY !== 'undefined' && CFG_ADAPTIVE_QUALITY;
-    // 4.5.0 (C37): "Basic": the add-on decodes the stream and sends pictures
-    infoEl.innerHTML =
-      name + ' — ' +
-      '<b>Basic:</b> ' + realRes + ' · ' + realFps +
-      (showAdapted
-        ? ' · adapting to ' + stepRes + ' · ' + stepFpsS
-        : '');
-    infoEl.title = 'Converted by the add-on, because this browser cannot play the camera\'s own video';
-  }
-
-  // Fetch-based polling at 60ms. X-Frame-Count tells us when a new frame
-  // has actually been produced by ffmpeg vs the same buffered frame re-served.
-  // X-Step-Res / X-Step-FPS carry the current adaptive ladder tier.
+  const name = esc(displayName(cam));
+  let last = -1, frames = 0, t0 = performance.now(), fps = null, res = null, prevUrl = null;
+  const draw = () => {
+    infoEl.innerHTML = name + ' — <b>Snapshots:</b> ' + (res || '…') + ' · '
+                     + (fps !== null ? fps + ' fps' : 'measuring…');
+    infoEl.title = "Snapshots from the add-on, because this browser could not play "
+                 + "the camera's own video";
+  };
+  draw();
+  const live = () => _focusCamId === camId && session === _focusSession;
   const poll = () => {
-    if (_focusCamId !== camId) return;
-    fetch(BASE + '/snapshot/' + camId + '?t=' + Date.now() + '&focus=1')
-      .then(resp => {
-        if (!resp.ok) return null;
-        const serverCount = parseInt(resp.headers.get('X-Frame-Count') || '-1');
-        const stepRes     = resp.headers.get('X-Step-Res');
-        const stepFps     = resp.headers.get('X-Step-FPS');
-        const snapMode    = resp.headers.get('X-Snap-Mode') || 'rtsp';
-        // 2.4.0-rc3.3 Bug B fix: X-Stream-Status surfaces the retry phase so
-        // the user sees "Connecting…" or "Switching transport…" during the
-        // 15-30s window where ffmpeg keeps crashing on 0-frame failures
-        // before the http_snap fallback engages. Without this status, the
-        // focus view appears frozen on the last cached frame with no
-        // explanation. Possible values:
-        //   ok                  — normal (frames flowing or fresh start, no toast)
-        //   connecting          — ffmpeg has crashed at least once, still trying TCP
-        //   switching_transport — TCP failed 3×, now trying UDP transport
-        //   http_fallback       — both transports gave up, in http_snap mode
-        //                         (handled separately via the existing httpFallback path)
-        const streamStatus = resp.headers.get('X-Stream-Status') || 'ok';
-        // 2.6.5: frames this camera has produced since this focus session
-        // began. 0 means the server still holds only the card's thumbnail.
-        const focusFrames  = parseInt(resp.headers.get('X-Focus-Frames') || '1');
-        if (!_ready && focusFrames > 0) {
-          _ready = true;
-          img.style.visibility = '';
-          _focusLoading(false);
-        }
-        if (stepRes) {
-          // Detect 4K → smaller fallback so we can surface a one-time message.
-          // _stepRes is the previously seen tier resolution; if it was 4K-class
-          // (≥3840 wide) and the new tier is smaller, the adaptive controller
-          // just stepped down due to fast-death (CPU couldn't keep up with 4K).
-          //
-          // 2.6.5: the manual Resolution control is gone, so every
-          // step-down is automatic and always gets the message.
-          if (_stepRes && _stepRes !== stepRes) {
-            const oldW = parseInt((_stepRes.split('x')[0]) || '0');
-            const newW = parseInt((stepRes.split('x')[0])  || '0');
-            if (oldW >= 3840 && newW > 0 && newW < oldW) {
-              const warnEl = document.getElementById('focus-warning');
-              const txt    = document.getElementById('focus-warn-text');
-              if (warnEl && txt) {
-                txt.textContent = '4K too demanding for this hardware — falling back to secondary stream';
-                warnEl.style.display = 'flex';
-                clearTimeout(_focus4kWarnTimer);
-                _focus4kWarnTimer = setTimeout(() => {
-                  warnEl.style.display = 'none';
-                }, 5000);
-              }
-            }
-          }
-          _stepRes = stepRes;
-        }
-        if (stepFps) _stepFps = stepFps;
-        _qualitySwitch(camId, resp.headers.get('X-Quality-Switch') || '');   // 3.7.5-rc1.0 (B51)
-        const httpFallback = (snapMode === 'http');
-        // 2.4.0-rc3.2: surface the fallback transition as a visible toast.
-        // We reuse the focus-warning element that already exists for the
-        // 4K-too-demanding case. Toast stays visible the whole time
-        // we're in HTTP fallback; clears the moment RTSP comes back.
-        if (_lastSnapMode !== null && _lastSnapMode !== snapMode) {
-          const warnEl = document.getElementById('focus-warning');
-          const txt    = document.getElementById('focus-warn-text');
-          if (warnEl && txt) {
-            if (httpFallback) {
-              txt.textContent = 'Live RTSP stream unavailable — showing periodic snapshots from this camera';
-              warnEl.style.display = 'flex';
-              // Don't auto-hide; this state persists for the whole focus session
-              clearTimeout(_focus4kWarnTimer);
-            } else {
-              // Transitioned back to RTSP — clear the warning if it's ours
-              if (txt.textContent.indexOf('periodic snapshots') !== -1) {
-                warnEl.style.display = 'none';
-              }
-            }
-          }
-        }
-        _lastSnapMode = snapMode;
-        // 2.4.0-rc3.3 Bug B fix: surface stream-status transitions so the
-        // user sees what's happening during the retry phase. The
-        // "connecting" and "switching_transport" states fire during the
-        // 15-30s window between the first ffmpeg failure and either
-        // recovery or HTTP-snap fallback — without this, the focus view
-        // looks frozen on the last cached frame with no explanation.
-        // Suppress when snapMode is already 'http' since the existing
-        // httpFallback toast covers that state more specifically.
-        // 2.6.5: before the first frame the loading message carries this
-        // status as its second line instead, so the two do not overlap.
-        if (!_ready) {
-          _focusLoadingNote(
-            streamStatus === 'connecting' ? 'Still connecting to the camera'
-            : streamStatus === 'switching_transport' ? 'Trying UDP: this camera does not accept RTSP over TCP'
-            : '');
-        } else if (_lastStreamStatus !== streamStatus && snapMode !== 'http') {
-          const warnEl = document.getElementById('focus-warning');
-          const txt    = document.getElementById('focus-warn-text');
-          if (warnEl && txt) {
-            // Only act on this status if our current message isn't already
-            // a higher-priority one (4K-too-demanding, http_snap fallback).
-            const curText = txt.textContent || '';
-            const isOurStatus = (curText.indexOf('Connecting') !== -1 ||
-                                 curText.indexOf('Switching transport') !== -1);
-            const isFreshSlot = (warnEl.style.display !== 'flex' || isOurStatus);
-            if (streamStatus === 'connecting' && isFreshSlot) {
-              txt.textContent = 'Connecting to RTSP stream…';
-              warnEl.style.display = 'flex';
-              clearTimeout(_focus4kWarnTimer);  // we manage our own lifecycle
-            } else if (streamStatus === 'switching_transport' && isFreshSlot) {
-              txt.textContent = 'Switching transport (TCP → UDP) — camera does not support TCP RTSP';
-              warnEl.style.display = 'flex';
-              clearTimeout(_focus4kWarnTimer);
-            } else if (streamStatus === 'ok' && isOurStatus) {
-              // Clear our toast when stream recovers
-              warnEl.style.display = 'none';
-            }
-          }
-        }
-        _lastStreamStatus = streamStatus;
-        return resp.blob().then(blob => ({ blob, serverCount }));
-      })
-      .then(result => {
-        if (!result || _focusCamId !== camId) return;
-        const { blob, serverCount } = result;
-        const isNew = serverCount >= 0 && serverCount !== _lastFrameCount;
-        if (isNew) {
-          _lastFrameCount = serverCount;
-          _newFrames++;
-          const blobUrl = URL.createObjectURL(blob);
-          if (_prevBlobUrl) URL.revokeObjectURL(_prevBlobUrl);
-          _prevBlobUrl = blobUrl;
+    if (!live()) return;
+    fetch(BASE + '/snapshot/' + encodeURIComponent(camId) + '?t=' + Date.now())
+      .then(r => r.status === 200
+        ? r.blob().then(blob => ({blob, n: parseInt(r.headers.get('X-Frame-Count') || '-1', 10)}))
+        : null)
+      .then(x => {
+        if (!x || !live()) return;
+        if (x.n < 0 || x.n !== last) {
+          last = x.n;
+          frames++;
+          const url = URL.createObjectURL(x.blob);
+          if (prevUrl) URL.revokeObjectURL(prevUrl);
+          prevUrl = url;
           img.onload = () => {
-            if (img.naturalWidth && img.naturalHeight) {
-              _liveRes = img.naturalWidth + 'x' + img.naturalHeight;
-            }
+            if (img.naturalWidth) res = img.naturalWidth + 'x' + img.naturalHeight;
+            img.style.visibility = '';
+            _focusLoading(false);
           };
-          img.src = blobUrl;
+          img.src = url;
         }
-        // Update FPS display once per second
-        const now     = performance.now();
-        const elapsed = (now - _fpsWindowStart) / 1000;
-        if (elapsed >= 1.0) {
-          const measuredFps = Math.round(_newFrames / elapsed);
-          // Grace period: only zero out fps if no frames for >4 seconds.
-          // During a 2s restart gap the fps would otherwise flash to 0.
-          if (measuredFps > 0 || elapsed >= 4.0) {
-            _liveFps = measuredFps > 0 ? measuredFps : null;  // null = show "…"
-          }
-          _newFrames      = 0;
-          _fpsWindowStart = now;
-          _updateInfoBar();
+        const now = performance.now(), secs = (now - t0) / 1000;
+        if (secs >= 1) {
+          fps = Math.round(frames / secs);
+          frames = 0;
+          t0 = now;
+          draw();
         }
       })
       .catch(() => {})
-      .finally(() => {
-        if (_focusCamId === camId) _focusTimer = setTimeout(poll, 60);
-      });
+      .finally(() => { if (live()) _focusTimer = setTimeout(poll, 100); });
   };
   poll();
 }

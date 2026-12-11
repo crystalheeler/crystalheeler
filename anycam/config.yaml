@@ -1,6 +1,6 @@
 name: "AnyCam"
 description: "Scans the local network for IP cameras (RTSP, ONVIF, MJPEG, HLS, RTMP, WebRTC, WS-RTSP) and displays live feeds in a card grid."
-version: "4.5.0"
+version: "4.6.0"
 slug: "camera_discovery"
 init: false
 host_network: true
@@ -10,7 +10,6 @@ arch:
 
 options:
   hw_decode: false
-  adaptive_quality: true
   low_latency: false
   prewarm: true
   global_recording_settings: false
@@ -31,7 +30,6 @@ options:
 
 schema:
   hw_decode: bool
-  adaptive_quality: bool
   low_latency: bool
   prewarm: bool
   global_recording_settings: bool

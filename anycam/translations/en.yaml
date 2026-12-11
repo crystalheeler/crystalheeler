@@ -7,20 +7,6 @@ configuration:
       Pi 4/5, hevc_vaapi / h264_vaapi on Intel/AMD) and uses the best one
       available for each stream's codec. Pi 4/5 hardware HEVC requires
       dtoverlay=rpivid-v4l2 in /boot/firmware/config.txt and a reboot.
-  adaptive_quality:
-    name: Adaptive Quality (Enhanced View)
-    description: >-
-      Default ON. In enhanced view, automatically steps down through available
-      camera stream profiles and fps tiers when the stream is unstable.
-      Switching to a lower camera profile reduces both network bandwidth and
-      CPU decode cost. When OFF, enhanced view always uses the highest quality
-      profile at uncapped fps with no adaptation.
-
-      2.6.1: this option now has no effect at 3840x2160 HEVC. Software
-      decode cannot produce a first frame before rpivid finishes warming
-      up at that resolution, so AnyCam suppresses the parallel decode and
-      logs the reason. It still applies below 4K and to h264 at any
-      resolution.
   low_latency:
     name: Low Latency Probe
     description: >-

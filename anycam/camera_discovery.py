@@ -88,7 +88,7 @@ from anycam_page import (
 # 3.0.0-rc1.5 (E1): anycam_focus.
 import anycam_focus
 from anycam_focus import (
-    api_go2rtc_focus, api_quality_switch, handle_focus_clear, handle_focus_set,
+    api_go2rtc_focus, handle_focus_clear, handle_focus_set,
 )
 # 3.0.0-rc1.5 (E1): anycam_snap.
 import anycam_snap
@@ -284,7 +284,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.5.0"  # must match config.yaml
+CURRENT_VERSION = "4.6.0"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -294,7 +294,6 @@ PORT         = int(os.environ.get("INGRESS_PORT", 8099))
 # Read from env vars set by the HA supervisor from config.yaml options.
 # Defaults mirror the config.yaml defaults so the server works without HA too.
 CFG_HW_DECODE            = os.environ.get("HW_DECODE",      "false").lower() == "true"
-CFG_ADAPTIVE_QUALITY     = os.environ.get("ADAPTIVE_QUALITY","false").lower() == "true"
 # 3.0.1 (C11): Skip Non-Reference Frames, Fast Stream Start, Stagger
 # Polling, Low FPS Mode and Limit Threads are gone (CrystalHeeler,
 # 2026-10-03: the cards should run at the fullest rate possible).
@@ -1130,12 +1129,6 @@ def _strip_creds(url: str) -> str:
     return re.sub(r"(://)[^/\s]*@", r"\1", url) if url else url
 
 
-# Enhanced View adaptive quality, per camera: anycam_snap.py steps it,
-# anycam_focus.py resets it.
-_FOCUS_ADAPTIVE:         dict  = {}    # camera_id → {tier_idx, locked, run_start, ladder,
-                                       #               restarts_since_lock}
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # go2rtc live view (2.6.3, Tier 2)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1268,7 +1261,6 @@ def _safe_cam(cam: dict) -> dict:
         s.setdefault(f, None)
     s.setdefault("stream_fps", None)
     s["rtsp_stuck"] = anycam_go2rtc._rtsp_stuck(s.get("id", ""))   # 3.7.4 (B6, B32)
-    s["quality_switch"] = bool(anycam_go2rtc._classic_sub_stream(cam))   # 3.7.5-rc1.0 (B51)
     s.pop("credentials", None)
     return s
 
@@ -1623,7 +1615,7 @@ def build_authenticated_url(camera: dict, url_key: str = "stream_url",
 
     Lookup order:
       1. If `url=` is passed, use that string directly (preferred for
-         adaptive-tier launch, where the profile entry stores the URL).
+         a profile entry, which stores its own URL).
       2. Otherwise, look up `camera[url_key]`. NO fallback to stream_url
          when an explicit non-default url_key is requested — silently
          substituting the main stream's URL when sub_stream_url is None
@@ -1876,7 +1868,6 @@ def make_app() -> web.Application:
     app.router.add_post(  "/api/live_fail",                       api_live_fail)
     app.router.add_post(  "/api/live_diag",                       api_live_diag)   # 3.8.2 (B62)
     app.router.add_post(  "/api/live_repair",                     api_live_repair)
-    app.router.add_post(  "/api/cameras/{camera_id}/quality_switch", api_quality_switch)
     app.router.add_get(   "/go2rtc/ws",                           handle_go2rtc_ws)
     app.router.add_get(   "/go2rtc/video-rtc.js",                 handle_go2rtc_player_js)
     app.router.add_get(   "/static/{name}",                       handle_static)   # 4.2.0 (B92)

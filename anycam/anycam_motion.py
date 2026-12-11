@@ -1453,10 +1453,6 @@ def _motion_ensure_loop(camera_id: str) -> None:
     camera = CAMERAS.get(camera_id)
     if not camera or camera.get("display") in ("webrtc", "wsrtsp", "info", "appliance"):
         return
-    # The classic Enhanced View runs its own native-res loop for this
-    # camera, and motion runs inside it.
-    if anycam_focus._FOCUSED_CAMERA == camera_id and anycam_focus._FOCUS_ENGINE == "legacy":
-        return
     state = _snap_state(camera_id)
     task = state.get("task")
     if task and not task.done():
