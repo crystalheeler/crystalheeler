@@ -1,3 +1,17 @@
+## 4.4.8
+
+Enhanced View names the right reason when an MJPEG camera falls back to the classic view.
+
+### Bugs fixed
+
+- **An MJPEG camera was called H.265.** Live view cannot play MJPEG, so Enhanced View rightly switches such a camera to the classic view. The message said the browser could not play H.265 video and told you to use Chrome or Edge, even in Chrome. It read the browser's list of playable formats, which includes H.265, instead of the camera's format. Now it reads only the camera's format and says the camera sends MJPEG video, which live view cannot play.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.4.7
 
 The scan checks quiet hosts again, so a busy or dozing camera is not missed.

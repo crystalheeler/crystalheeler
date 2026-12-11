@@ -1855,8 +1855,16 @@ function _h265Help() {
 // go2rtc's error text, for a person. The original stays in the console.
 function _readableLiveError(reason) {
   const r = String(reason || '');
-  if (/codecs not matched/i.test(r) && /H26?5|hevc/i.test(r)) return 'this browser cannot play H.265 video';
-  if (/codecs not matched/i.test(r)) return "this browser cannot play this camera's video format";
+  if (/codecs not matched/i.test(r)) {
+    // 4.4.8 (B111): go2rtc writes "codecs not matched: <camera's codecs> =>
+    // <browser's codecs>". Only the camera's side says what the camera sends;
+    // the browser's side lists H265 in Chrome, which made an MJPEG camera
+    // read as H.265.
+    const cam = r.split(/codecs not matched/i)[1].split('=>')[0];
+    if (/H26?5|hevc/i.test(cam)) return 'this browser cannot play H.265 video';
+    if (/JPEG/i.test(cam)) return 'this camera sends MJPEG video, which live view cannot play';
+    return "this browser cannot play this camera's video format";
+  }
   if (/ICE|webrtc\/offer|webrtc\/answer/i.test(r)) return 'the live connection could not be set up';
   if (/^no video within|^connection closed|^no answer|^go2rtc/i.test(r)) return r;
   return 'the live stream did not start';
