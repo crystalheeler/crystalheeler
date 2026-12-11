@@ -463,12 +463,31 @@ def _go2rtc_profiles(camera: dict) -> list[dict]:
         # cards, which start with none.
         profiles = [{"url": camera.get("stream_url", ""),
                      "stream_codec": camera.get("stream_codec"),
-                     "stream_width": camera.get("stream_width")}]
+                     "stream_width": camera.get("stream_width"),
+                     "stream_height": camera.get("stream_height")}]
         if camera.get("sub_stream_url"):
             profiles.append({"url": camera.get("sub_stream_url", ""),
                              "stream_codec": camera.get("sub_stream_codec"),
-                             "stream_width": camera.get("sub_stream_width")})
+                             "stream_width": camera.get("sub_stream_width"),
+                             "stream_height": camera.get("sub_stream_height")})
     return profiles
+
+
+def _go2rtc_quality_levels(camera: dict) -> list[dict]:
+    """4.5.0 (C37): the camera's streams as Enhanced View's quality levels.
+
+    Best first, as _go2rtc_profiles orders them; the index is the profile
+    index api_go2rtc_focus takes. Size and codec only: no address leaves.
+    """
+    if camera.get("display") in ("webrtc", "wsrtsp"):
+        return [{"profile": 0, "width": None, "height": None, "codec": ""}]
+
+    def num(v: object) -> int | None:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+    return [{"profile": i, "width": num(p.get("stream_width")),
+             "height": num(p.get("stream_height")),
+             "codec": str(p.get("stream_codec") or "").lower()}
+            for i, p in enumerate(_go2rtc_profiles(camera))]
 
 
 def _go2rtc_rtsp_src(url: str) -> str:
@@ -1104,6 +1123,13 @@ def _live_play_line(camera_id: str, where: str, diag: dict) -> str:
     return f"LIVE-PLAY [{camera_id}]: {where}: {mode} {text or 'no numbers'}"
 
 
+def _live_quality_line(camera_id: str, where: str, diag: dict) -> str:
+    """4.5.0 (C37): the log line for one quality change in Enhanced View."""
+    how = "automatic" if diag.get("auto") is True else "chosen on this device"
+    return (f"LIVE-QUALITY [{camera_id}]: {where}: {_diag_text(diag.get('from') or 'start', 40)} -> "
+            f"{_diag_text(diag.get('to') or '?', 40)} ({how}: {_diag_text(diag.get('why') or '', 200)})")
+
+
 async def api_live_diag(request: web.Request) -> web.Response:
     """POST /api/live_diag  body: {"camera_id", "where": card or enhanced view, "diag": {...}}."""
     try:
@@ -1116,6 +1142,9 @@ async def api_live_diag(request: web.Request) -> web.Response:
         return web.json_response({"error": "unknown camera, place or report"}, status=400)
     if diag.get("kind") == "playback":                      # 3.9.0 (B62)
         log.info(_live_play_line(camera_id, where, diag))
+        return web.json_response({"status": "ok"})
+    if diag.get("kind") == "quality":                       # 4.5.0 (C37)
+        log.info(_live_quality_line(camera_id, where, diag))
         return web.json_response({"status": "ok"})
     log.info(_live_diag_line(camera_id, where, diag))
     return web.json_response({"status": "ok"})
