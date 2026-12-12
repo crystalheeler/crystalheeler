@@ -1,0 +1,103 @@
+diff --git a/internal/streams/api.go b/internal/streams/api.go
+index d6142eb..60543ed 100644
+--- a/internal/streams/api.go
++++ b/internal/streams/api.go
+@@ -18,7 +18,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 
+ 	// without source - return all streams list
+ 	if src == "" && r.Method != "POST" {
+-		api.ResponseJSON(w, streams)
++		api.ResponseJSON(w, snapshot())
+ 		return
+ 	}
+ 
+@@ -43,7 +43,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 
+ 			stream.RemoveConsumer(cons)
+ 		} else {
+-			api.ResponsePrettyJSON(w, streams[src])
++			api.ResponsePrettyJSON(w, Get(src))
+ 		}
+ 
+ 	case "PUT":
+@@ -113,12 +113,12 @@ func apiStreamsDOT(w http.ResponseWriter, r *http.Request) {
+ 	dot = append(dot, "digraph {\n"...)
+ 	if query.Has("src") {
+ 		for _, name := range query["src"] {
+-			if stream := streams[name]; stream != nil {
++			if stream := Get(name); stream != nil {
+ 				dot = AppendDOT(dot, stream)
+ 			}
+ 		}
+ 	} else {
+-		for _, stream := range streams {
++		for _, stream := range snapshot() {
+ 			dot = AppendDOT(dot, stream)
+ 		}
+ 	}
+diff --git a/internal/streams/api_race_test.go b/internal/streams/api_race_test.go
+new file mode 100644
+index 0000000..9ef960b
+--- /dev/null
++++ b/internal/streams/api_race_test.go
+@@ -0,0 +1,37 @@
++package streams
++
++import (
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"testing"
++
++	"github.com/AlexxIT/go2rtc/pkg/core"
++)
++
++var raceRun int
++
++// Concurrent PUTs (map writes) while GETs read the map must not race.
++func TestAPIStreamsConcurrentPutGet(t *testing.T) {
++	HandleFunc("racetest", func(string) (core.Producer, error) { return nil, nil })
++
++	raceRun++
++	run := raceRun
++
++	var wg sync.WaitGroup
++	for i := 0; i < 50; i++ {
++		wg.Add(2)
++		go func(i int) {
++			defer wg.Done()
++			Patch(fmt.Sprintf("r%d_s%d", run, i), "racetest:x")
++		}(i)
++		go func(i int) {
++			defer wg.Done()
++			for _, u := range []string{"/api/streams", fmt.Sprintf("/api/streams?src=r%d_s%d", run, i)} {
++				apiStreams(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, u, nil))
++			}
++		}(i)
++	}
++	wg.Wait()
++}
+diff --git a/internal/streams/streams.go b/internal/streams/streams.go
+index f3b8df0..996ad07 100644
+--- a/internal/streams/streams.go
++++ b/internal/streams/streams.go
+@@ -143,6 +143,18 @@ var log zerolog.Logger
+ var streams = map[string]*Stream{}
+ var streamsMu sync.Mutex
+ 
++// snapshot returns a copy of the streams map that is safe to read without
++// holding streamsMu (e.g. while encoding JSON for the API).
++func snapshot() map[string]*Stream {
++	streamsMu.Lock()
++	defer streamsMu.Unlock()
++	m := make(map[string]*Stream, len(streams))
++	for name, stream := range streams {
++		m[name] = stream
++	}
++	return m
++}
++
+ func Get(name string) *Stream {
+ 	streamsMu.Lock()
+ 	defer streamsMu.Unlock()

@@ -1,3 +1,22 @@
+## 4.6.2
+
+go2rtc no longer crashes when a viewer joins an MJPEG camera's RTSP stream.
+
+### Bugs fixed
+
+- **Every live view stopped for a few seconds when Enhanced View opened on an ESP32 board.** go2rtc (the live-video relay inside the add-on) crashed when a new viewer joined an RTSP MJPEG stream in the middle of a picture and the first piece it got was a short last piece: it read the picture's tables from that piece and went past its end. All live views and live motion detection stopped until go2rtc restarted, and Enhanced View then showed snapshots and wrongly said the camera did not answer. AnyCam now ships its own build of go2rtc 1.9.14 that waits for the start of the next picture. Reported upstream as AlexxIT/go2rtc#2846.
+- **go2rtc could crash again right after restarting**, while the add-on registered its streams ("concurrent map read and map write"). The same build reads its list of streams under its lock.
+
+### Changed
+
+- **go2rtc comes from AnyCam's own release** (go2rtc-1.9.14-anycam.1), built from the official 1.9.14 source plus the two fixes in `go2rtc/patches/`, with upstream's build settings. `go2rtc/build.sh` rebuilds it and runs the fixes' tests; the Dockerfile checks both binaries' SHA-256. `go2rtc -version` shows `1.9.14+dev.b5948cf.dirty`.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.6.1
 
 An MJPEG camera whose format AnyCam had not stored also plays directly.

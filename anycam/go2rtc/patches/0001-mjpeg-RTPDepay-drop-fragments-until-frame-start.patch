@@ -1,0 +1,100 @@
+diff --git a/pkg/mjpeg/rtp.go b/pkg/mjpeg/rtp.go
+index 7a9347e..b5dc1c5 100644
+--- a/pkg/mjpeg/rtp.go
++++ b/pkg/mjpeg/rtp.go
+@@ -18,23 +18,43 @@ func RTPDepay(handlerFunc core.HandlerFunc) core.HandlerFunc {
+ 
+ 		// https://www.rfc-editor.org/rfc/rfc2435#section-3.1
+ 		b := packet.Payload
++		if len(b) < 8 {
++			buf = buf[:0] // malformed packet, drop the frame
++			return
++		}
+ 
+ 		// 3.1.  JPEG header
++		offset := uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+ 		t := b[4]
+ 
+ 		// 3.1.7.  Restart Marker header
+ 		if 64 <= t && t <= 127 {
++			if len(b) < 12 {
++				buf = buf[:0]
++				return
++			}
+ 			b = b[12:] // skip it
+ 		} else {
+ 			b = b[8:]
+ 		}
+ 
++		if offset == 0 {
++			buf = buf[:0] // first fragment always starts a new frame
++		} else if len(buf) == 0 {
++			// We joined mid-frame (or lost the first fragment): the tables
++			// and headers are missing, so wait for the next frame start.
++			return
++		}
++
+ 		if len(buf) == 0 {
+ 			var lqt, cqt []byte
+ 
+ 			// 3.1.8.  Quantization Table header
+ 			q := packet.Payload[5]
+ 			if q >= 128 {
++				if len(b) < 132 {
++					return // 128-byte tables don't fit in this packet
++				}
+ 				lqt = b[4:68]
+ 				cqt = b[68:132]
+ 				b = b[132:]
+diff --git a/pkg/mjpeg/rtp_midframe_test.go b/pkg/mjpeg/rtp_midframe_test.go
+new file mode 100644
+index 0000000..939dbf1
+--- /dev/null
++++ b/pkg/mjpeg/rtp_midframe_test.go
+@@ -0,0 +1,46 @@
++package mjpeg
++
++import (
++	"testing"
++
++	"github.com/pion/rtp"
++)
++
++// A consumer that joins mid-frame first sees a non-first fragment
++// (fragment offset > 0, no Quantization Table header). If that fragment is
++// short, RTPDepay reads 132 bytes of qtables from it and panics.
++func TestRTPDepayJoinMidFrameShortTail(t *testing.T) {
++	payload := make([]byte, 78)                           // 8-byte JPEG header + 70 bytes scan data
++	payload[1], payload[2], payload[3] = 0x00, 0x39, 0xF4 // fragment offset 14836
++	payload[4] = 1                                        // type 1 (4:2:0)
++	payload[5] = 255                                      // Q >= 128: tables only in first fragment
++	payload[6], payload[7] = 800/8, 600/8
++
++	depay := RTPDepay(func(*rtp.Packet) {})
++	depay(&rtp.Packet{Header: rtp.Header{Marker: true}, Payload: payload})
++}
++
++func makeFrag(offset int, q byte, marker bool, n int) *rtp.Packet {
++	p := make([]byte, n)
++	p[1], p[2], p[3] = byte(offset>>16), byte(offset>>8), byte(offset)
++	p[4], p[5], p[6], p[7] = 1, q, 800/8, 600/8
++	if offset == 0 && q >= 128 {
++		p[11] = 128 // qtable length
++	}
++	return &rtp.Packet{Header: rtp.Header{Marker: marker}, Payload: p}
++}
++
++func TestRTPDepayRecoversAtNextFrame(t *testing.T) {
++	var frames int
++	depay := RTPDepay(func(*rtp.Packet) { frames++ })
++	depay(makeFrag(14836, 255, false, 1400)) // mid-frame, large: must not be used as tables
++	depay(makeFrag(16228, 255, true, 78))    // short tail
++	if frames != 0 {
++		t.Fatalf("emitted %d partial frames", frames)
++	}
++	depay(makeFrag(0, 255, false, 1400))
++	depay(makeFrag(1260, 255, true, 78))
++	if frames != 1 {
++		t.Fatalf("want 1 frame after resync, got %d", frames)
++	}
++}
