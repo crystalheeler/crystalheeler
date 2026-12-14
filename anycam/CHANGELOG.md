@@ -1,3 +1,17 @@
+## 4.6.3
+
+AnyCam has its own icon and logo.
+
+### Changed
+
+- **New icon and logo.** The add-on store showed a plain puzzle piece for AnyCam. It now shows a camera on a tripod as its icon, and its info page shows the AnyCam name spelled with camera shapes, in the same colors as CrystalHeeler's other add-ons. Nothing else changed.
+
+### Known issues
+
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.6.2
 
 go2rtc no longer crashes when a viewer joins an MJPEG camera's RTSP stream.
