@@ -196,6 +196,19 @@ async def _paused_recheck(now_mono: float) -> None:
             log.info(f"FEED [{camera_id}]: the camera answers again; pre-warm reconnects it")
 
 
+LIVE_WITHIN_S = 5.0                     # 4.7.0-rc3 (B114): "receiving now" for the scan
+
+
+def receiving(camera_id: str, now: float | None = None) -> bool:
+    """4.7.0-rc3 (B114): go2rtc got this camera's video in the last few seconds."""
+    st = _FEED.get(camera_id)
+    if not st or st.get("down_since") is not None:
+        return False
+    now = time.time() if now is None else now
+    return any(ss.get("bytes", 0) > 0 and now - ss.get("last", 0) <= LIVE_WITHIN_S
+               for ss in st["streams"].values())
+
+
 def feed_step(streams: dict, now: float, now_mono: float | None = None) -> None:
     """One read of go2rtc's streams: update every camera's feed state."""
     now_mono = time.monotonic() if now_mono is None else now_mono
@@ -403,6 +416,88 @@ def kf_text(res: dict | None) -> str:
     return f"Every {v} second" if v == "1" else f"Every {v} seconds"
 
 
+def kf_intra_parse(line: str) -> tuple[float, bool] | None:
+    """One ffprobe frame line "key_frame,pts_time,pict_type" of an intra picture: (time, IDR).
+
+    ffprobe writes a frame's fields in its own order (key_frame before pts_time),
+    whatever order -show_entries names them in; a side-data field may trail.
+    """
+    parts = line.strip().split(",")
+    if len(parts) < 3:
+        return None
+    try:
+        return float(parts[1]), parts[0].strip() == "1"
+    except ValueError:
+        return None
+
+
+async def _kf_intra(url: str, seconds: float) -> list[tuple[float, bool]]:
+    """4.7.0-rc3: every intra picture (I-frame) for a while, keyframe (IDR) or not.
+
+    ffprobe flags only IDR pictures as key in packets. A camera can send plain
+    I-frames between them (the Microseven on test system A: "I-frame interval 25"
+    but 77 pictures between flagged keyframes). -skip_frame nointra decodes the
+    I-frames only, so this stays light. Logged next to the keyframe result.
+    """
+    found: list[tuple[float, bool]] = []
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
+            "-skip_frame", "nointra", "-show_entries", "frame=key_frame,pts_time,pict_type",
+            "-of", "csv=p=0", url,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return found
+    started = time.monotonic()
+    try:
+        while True:
+            left = seconds - (time.monotonic() - started)
+            if left <= 0:
+                break
+            try:
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=left)
+            except asyncio.TimeoutError:
+                break
+            if not line:
+                break
+            got = kf_intra_parse(line.decode("utf-8", "replace"))
+            if got:
+                found.append(got)
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
+    return found
+
+
+def kf_intra_text(found: list[tuple[float, bool]]) -> str:
+    """ "I-frames every 1 second (1 of every 3 is a full keyframe)", or "" with too few."""
+    times = [t for t, _ in found]
+    gaps = [b - a for a, b in zip(times, times[1:]) if b > a]
+    if not gaps:
+        return ""
+    avg = sum(gaps) / len(gaps)
+    idr = sum(1 for _, k in found if k)
+    v = _num(avg)
+    text = f"I-frames every {v} second" if v == "1" else f"I-frames every {v} seconds"
+    return text + f" ({idr} of {len(found)} are keyframes)"
+
+
+async def _kf_intra_log(url: str, camera_id: str, name: str) -> None:
+    """Log the I-frame spacing beside the keyframe result; a log line only, never fails."""
+    try:
+        text = kf_intra_text(await _kf_intra(url, KF_TIMEOUT_S))
+    except Exception as ex:                 # noqa: BLE001 - diagnostics must not break anything
+        log.debug(f"KEYFRAME [{camera_id}]: I-frame check failed: {ex}")
+        return
+    log.info(f"KEYFRAME [{camera_id}]: {text or 'fewer than 2 I-frames'} in "
+             f"{KF_TIMEOUT_S:.0f} s ({name})")
+
+
 async def _kf_measure(name: str, camera_id: str) -> None:
     """Read go2rtc's copy of one stream with ffprobe until KF_WANT keyframes."""
     entry = _KF[name]
@@ -413,6 +508,7 @@ async def _kf_measure(name: str, camera_id: str) -> None:
     count = 0
     started = time.monotonic()
     async with _KF_SEM:
+        asyncio.create_task(_kf_intra_log(url, camera_id, name))   # 4.7.0-rc3: logged only
         try:
             proc = await asyncio.create_subprocess_exec(
                 "ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
