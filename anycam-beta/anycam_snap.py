@@ -798,8 +798,15 @@ async def snap_loop(camera_id: str, url: str, camera: dict) -> None:
                         state["current_run_frames"] = state.get("current_run_frames", 0) + 1
 
                         # 3.9.0 (B80): back to go2rtc's copy once it delivers again
+                        # 4.7.0-rc5 (B115): also when this ffmpeg started before go2rtc
+                        # was ready. A board serves one RTSP client, so a direct
+                        # reader kept go2rtc's pre-warm out (EOF) and the light grey.
                         if (frames % 50 == 0 and not _go2rtc_relayed(state.get("ffmpeg_url_used"))
-                                and _relay_retry_due(camera_id)):
+                                and (_relay_retry_due(camera_id)
+                                     or (not state.get("relay_ready_tried")
+                                         and _go2rtc_will_relay(camera_id,
+                                                                state.get("ffmpeg_url_used"))))):
+                            state["relay_ready_tried"] = True
                             relay_back = True
                             break
 

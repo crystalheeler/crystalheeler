@@ -1,6 +1,6 @@
 name: "AnyCam (Beta)"
 description: "Release candidates of AnyCam for testing. Stop AnyCam before you start this one. Scans the local network for IP cameras (RTSP, ONVIF, MJPEG, HLS, RTMP, WebRTC, WS-RTSP) and displays live feeds in a card grid."
-version: "4.7.0-rc4"
+version: "4.7.0-rc5"
 slug: "camera_discovery_beta"
 init: false
 host_network: true
