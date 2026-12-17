@@ -1,3 +1,19 @@
+## 4.7.0-rc4
+
+Enhanced View's keyframe line is live. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Changed
+
+- **Detected Keyframe Interval is measured live.** Before, AnyCam measured once and showed that result for 10 minutes. Now it measures the whole time Enhanced View is open and updates the line at every keyframe, over the last three intervals. The first reading appears after two keyframes; the measurement stops about 10 seconds after Enhanced View closes. The log notes each change.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.7.0-rc3
 
 A rescan no longer asks for a login on a camera that is busy streaming. This is a release candidate for the AnyCam (Beta) add-on.
