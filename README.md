@@ -9,6 +9,7 @@ Home Assistant add-ons by CrystalHeeler.
 | Add-on | What it does | Source and releases |
 |---|---|---|
 | **AnyCam** | Finds the IP cameras on your network (RTSP, ONVIF, MJPEG, HLS, RTMP) and shows them as live cards, with an Enhanced View and motion recording. | [crystalheeler/anycam](https://github.com/crystalheeler/anycam) |
+| **AnyCam (Beta)** | Release candidates of AnyCam for testing. Run AnyCam or AnyCam (Beta), not both: stop one before starting the other. | [crystalheeler/anycam](https://github.com/crystalheeler/anycam/releases) |
 | **OAK-D LR Camera** | Runs a Luxonis OAK-D LR PoE camera with on-device AI detection, an RTSP stream, motion recording and Home Assistant events. | [crystalheeler/Luxonis-OAK-D-LR](https://github.com/crystalheeler/Luxonis-OAK-D-LR) |
 | **CrysLog** | Receives your gateway's logs over TLS and turns Suricata IDS alerts into phone notifications, a daily summary and detailed reports you can download as PDF. | [crystalheeler/CrysLog](https://github.com/crystalheeler/CrysLog) |
 
