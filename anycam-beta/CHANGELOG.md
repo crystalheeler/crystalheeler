@@ -1,3 +1,19 @@
+## 4.7.0-rc2
+
+ESP32 boards and other RTSP MJPEG cameras get the feed light and the feed-lost alert. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Changed
+
+- **RTSP MJPEG cameras stay connected.** Pre-warm now keeps an RTSP MJPEG camera, such as a CamProxy ESP32 board, connected through go2rtc like the other cameras, so its light shows green, yellow or red and the feed-lost alert works for it. Its card still plays the camera's own MJPEG. 4.6.3 already held the boards connected when their format was not yet known; 4.7.0-rc1 left them grey once a scan stored the format.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.7.0-rc1
 
 Every camera shows a health light, Home Assistant warns when a feed is lost, and Enhanced View shows the camera's keyframe interval. This is a release candidate for the AnyCam (Beta) add-on.
