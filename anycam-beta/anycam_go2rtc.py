@@ -695,8 +695,13 @@ def _go2rtc_camera_src(camera: dict | None, url: str) -> str:
 
 
 def _go2rtc_relay_url(camera: dict, raw: str | None,
-                      codec: str) -> tuple[str | None, str, str]:
-    """Check one RTSP URL can be relayed; return (auth url, codec, reason)."""
+                      codec: str, keep_mjpeg: bool = False) -> tuple[str | None, str, str]:
+    """Check one RTSP URL can be relayed; return (auth url, codec, reason).
+
+    4.7.0-rc2 (C39): keep_mjpeg lets an RTSP MJPEG stream through for pre-warm
+    only, so the feed light and the feed-lost alert see its bytes. Its cards
+    still play the camera's own MJPEG (anycam_mjpeg.py).
+    """
     if not raw:
         return None, codec, "no stream URL for this profile"
     if not raw.lower().startswith(("rtsp://", "rtsps://")):
@@ -705,7 +710,7 @@ def _go2rtc_relay_url(camera: dict, raw: str | None,
     # nothing plays MJPEG or MPEG-4 Part 2 that way, and AnyCam never has
     # go2rtc transcode (its ffmpeg copy, B47, does not decode). Unknown codecs are let through:
     # the browser negotiates, and falls back if negotiation fails.
-    if codec in ("mjpeg", "jpeg", "mpeg4", "mp4v"):
+    if codec in ("mpeg4", "mp4v") or (codec in ("mjpeg", "jpeg") and not keep_mjpeg):
         return None, codec, f"{codec.upper()} cannot play as live video"
     url = build_authenticated_url(camera, url=raw)
     if not url:
@@ -847,7 +852,8 @@ def _prewarm_sources(camera_id: str, camera: dict | None) -> dict[str, str]:
     if profiles:                                    # the main stream: Enhanced View, snapshots, motion
         prof = profiles[0]
         raw = prof.get("url") or camera.get(prof.get("_url_key", "stream_url"))
-        src, _, _ = _go2rtc_relay_url(camera, raw, (prof.get("stream_codec") or "").lower())
+        src, _, _ = _go2rtc_relay_url(camera, raw, (prof.get("stream_codec") or "").lower(),
+                                      keep_mjpeg=True)      # 4.7.0-rc2 (C39): boards too
         if src:
             out[_go2rtc_shared_name(camera_id, src)] = src
     src, _, _ = _go2rtc_card_source(camera, h265=True, wide=True)   # the card's stream
