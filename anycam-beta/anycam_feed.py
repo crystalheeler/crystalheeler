@@ -1,0 +1,542 @@
+"""4.7.0 (C39, C40, C41): feed health, feed-lost alerts and the keyframe interval.
+
+CrystalHeeler, 2026-12-17: a red, yellow or green light in the upper right of
+every card and of Enhanced View; a Home Assistant notification when a feed
+stays down longer than a set time (5 s to 24 h: one value in the add-on's
+Configuration tab, and a choice per camera in its cog menu); and Enhanced
+View shows "Detected Keyframe Interval: Every N seconds".
+
+Pre-warm keeps each RTSP camera's main and card streams connected in go2rtc
+all the time (anycam_go2rtc, C26). Once a second this file reads go2rtc's
+/api/streams and compares each preloaded stream's bytes_recv with the last
+read: no new bytes means no video arrived in that second. Nothing new
+connects to a camera for this. A camera that is not preloaded (pre-warm
+off, no RTSP stream, no password yet) has no light (grey).
+
+The keyframe interval is measured on request (Enhanced View asks) by
+ffprobe reading go2rtc's copy of the stream that Enhanced View plays, again
+without a new connection to the camera.
+
+This file imports anycam_go2rtc and anycam_motion; neither imports it back.
+anycam_ha imports it. ha_event comes through NEEDS.
+"""
+import asyncio
+import collections
+import json
+import logging
+import re
+import time
+from pathlib import Path
+
+import aiohttp
+from aiohttp import web
+
+from anycam_host import H
+import anycam_go2rtc
+import anycam_motion
+
+log = logging.getLogger("anycam")
+
+# Taken from camera_discovery.py at start-up (anycam_host.bind).
+NEEDS = ('CAMERAS', 'CFG_FEED_ALERT', 'CFG_FEED_NOTIFY', 'DATA_DIR', 'ha_event')
+
+# ── The light (C39) ──────────────────────────────────────────────────────────
+CHECK_S = 1.0            # go2rtc's counters are read this often
+RED_AFTER_S = 5.0        # no new video on any of the camera's streams this long: red
+GAP_S = 3.0              # a stream without new video this long had a gap
+YELLOW_WINDOW_S = 600.0  # a gap or a reconnect in the last 10 minutes: yellow
+FIRST_CHECK_S = 15.0     # after go2rtc is ready, before the first read
+PAUSED_RECHECK_S = 60.0  # a down camera pre-warm let go is asked this often whether it answers
+
+# ── The alert (C40) ──────────────────────────────────────────────────────────
+ALERT_CHOICES = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "1min": 60, "2min": 120,
+                 "5min": 300, "10min": 600, "15min": 900, "30min": 1800, "1h": 3600,
+                 "2h": 7200, "6h": 21600, "12h": 43200, "24h": 86400}
+ALERT_FILE = "feed_alerts.json"     # camera id -> "global", "off" or a key of ALERT_CHOICES
+NOTE_PREFIX = "anycam_feed_"
+NOTIFY_RE = re.compile(r"^[a-z0-9_]{1,80}$")
+
+# ── The keyframe interval (C41) ──────────────────────────────────────────────
+KF_WANT = 4              # keyframes to see (3 intervals)
+KF_TIMEOUT_S = 40.0      # the longest one measurement runs
+KF_KEEP_S = 600.0        # a result is reused this long
+KF_RUNNING_MAX = 2       # measurements at once
+
+_FEED: dict[str, dict] = {}          # camera id -> the camera's feed state
+_ALERTS: dict[str, str] = {}         # camera id -> its alert choice, as saved
+_ALERTS_LOADED = {"done": False}
+_KF: dict[str, dict] = {}            # go2rtc stream name -> {"state", "at", ...}
+_KF_SEM = asyncio.Semaphore(KF_RUNNING_MAX)
+
+
+def _alerts_path() -> Path:
+    return Path(DATA_DIR) / ALERT_FILE
+
+
+def _alerts_load() -> None:
+    """Read the per-camera choices once. Blocking (small file)."""
+    if _ALERTS_LOADED["done"]:
+        return
+    _ALERTS_LOADED["done"] = True
+    try:
+        data = json.loads(_alerts_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict):
+        _ALERTS.update({str(k): str(v) for k, v in data.items()
+                        if v == "off" or v in ALERT_CHOICES})
+
+
+def _alerts_save() -> None:
+    """Write the per-camera choices. Blocking (small file)."""
+    path = _alerts_path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(_ALERTS, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def global_alert() -> str:
+    """The Configuration tab's choice: "off" or a key of ALERT_CHOICES."""
+    v = str(CFG_FEED_ALERT or "").strip().lower()
+    return v if v in ALERT_CHOICES else "off"
+
+
+def alert_choice(camera_id: str) -> str:
+    """The camera's own choice: "global", "off" or a key of ALERT_CHOICES."""
+    _alerts_load()
+    return _ALERTS.get(camera_id, "global")
+
+
+def alert_after_s(camera_id: str) -> int | None:
+    """Seconds a feed must stay down before the alert, or None for no alert."""
+    choice = alert_choice(camera_id)
+    if choice == "global":
+        choice = global_alert()
+    return ALERT_CHOICES.get(choice)
+
+
+def notify_services() -> list[str]:
+    """The Configuration tab's notify services, as "mobile_app_x" names."""
+    out = []
+    for part in re.split(r"[,\s]+", str(CFG_FEED_NOTIFY or "")):
+        name = part.strip().lower()
+        if name.startswith("notify."):
+            name = name[len("notify."):]
+        if name and name != "null" and NOTIFY_RE.match(name) and name not in out:
+            out.append(name)
+    return out
+
+
+def duration_text(seconds: float) -> str:
+    """12 s, 3 min 4 s, 2 h 5 min."""
+    s = int(round(max(0.0, seconds)))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min" + (f" {s % 60} s" if s % 60 else "")
+    return f"{s // 3600} h" + (f" {s % 3600 // 60} min" if s % 3600 // 60 else "")
+
+
+# ── Reading go2rtc ───────────────────────────────────────────────────────────
+def _stream_bytes(info: dict | None) -> tuple[str, int] | None:
+    """(the producers' ids, the bytes they received) for one stream, or None."""
+    producers = (info or {}).get("producers") or []
+    ids, got, seen = [], 0, False
+    for p in producers:
+        if not isinstance(p, dict) or "bytes_recv" not in p:
+            continue
+        seen = True
+        ids.append(str(p.get("id", "")))
+        try:
+            got += int(p.get("bytes_recv") or 0)
+        except (TypeError, ValueError):
+            continue
+    return (",".join(ids), got) if seen else None
+
+
+def _camera_streams() -> dict[str, list[str]]:
+    """camera id -> the names of its preloaded go2rtc streams."""
+    out: dict[str, list[str]] = {}
+    for name, camera_id in list(anycam_go2rtc._PRELOADS.items()):
+        out.setdefault(camera_id, []).append(name)
+    return out
+
+
+def _paused_why(camera_id: str, now_mono: float) -> str:
+    """Why pre-warm let a camera go, or ""."""
+    if anycam_go2rtc._rtsp_stuck(camera_id):
+        return "the camera's live stream does not answer (power-cycle it)"
+    if anycam_go2rtc._PREWARM_PAUSED.get(camera_id, 0.0) > now_mono:
+        return ("go2rtc stopped redialing it after a minute without video; AnyCam asks the "
+                "camera every minute and reconnects when it answers")
+    return ""
+
+
+async def _paused_recheck(now_mono: float) -> None:
+    """A camera pre-warm let go is not redialed for 10 minutes (anycam_go2rtc). While
+    it is down, ask it every PAUSED_RECHECK_S whether its RTSP stream answers (one
+    request, inside the camera's cooldown); when it does, end the pause, so the next
+    pre-warm pass reconnects it and the light and the "back" message come within
+    about a minute instead of up to 10."""
+    for camera_id, until in list(anycam_go2rtc._PREWARM_PAUSED.items()):
+        st = _FEED.get(camera_id)
+        camera = CAMERAS.get(camera_id)
+        if (until <= now_mono or not st or st["down_since"] is None or not camera
+                or now_mono - st.get("asked", 0.0) < PAUSED_RECHECK_S
+                or anycam_go2rtc._rtsp_stuck(camera_id)):
+            continue
+        st["asked"] = now_mono
+        try:
+            answers = await anycam_go2rtc._rtsp_answers(camera)
+        except (OSError, RuntimeError, ValueError) as ex:
+            log.debug(f"FEED [{camera_id}]: recheck failed: {ex}")
+            continue
+        if answers:
+            anycam_go2rtc._PREWARM_PAUSED.pop(camera_id, None)
+            log.info(f"FEED [{camera_id}]: the camera answers again; pre-warm reconnects it")
+
+
+def feed_step(streams: dict, now: float, now_mono: float | None = None) -> None:
+    """One read of go2rtc's streams: update every camera's feed state."""
+    now_mono = time.monotonic() if now_mono is None else now_mono
+    by_cam = _camera_streams()
+    for camera_id in list(_FEED):
+        if camera_id not in CAMERAS:
+            _FEED.pop(camera_id, None)
+    for camera_id in list(CAMERAS):
+        st = _FEED.setdefault(camera_id, {"streams": {}, "gaps": collections.deque(),
+                                          "reconnects": collections.deque(),
+                                          "down_since": None, "alerted": False,
+                                          "watched": False, "paused": ""})
+        st["paused"] = _paused_why(camera_id, now_mono)
+        names = by_cam.get(camera_id, [])
+        st["watched"] = bool(names)
+        for name in [n for n in st["streams"] if n not in names]:
+            st["streams"].pop(name, None)
+        for name in names:
+            got = _stream_bytes(streams.get(name) if isinstance(streams, dict) else None)
+            ss = st["streams"].get(name)
+            if ss is None:
+                # first sight: no video counted yet; a short grace before it is judged
+                st["streams"][name] = {"ids": got[0] if got else "", "bytes": got[1] if got else 0,
+                                       "last": now, "gap_from": None}
+                continue
+            if got is None:
+                continue
+            ids, b = got
+            if ss["ids"] and ids and ids != ss["ids"] or b < ss["bytes"]:
+                st["reconnects"].append(now)            # go2rtc dialed the camera again
+                ss["ids"], ss["bytes"] = ids, b
+                continue
+            ss["ids"] = ids or ss["ids"]
+            if b > ss["bytes"]:
+                idle = now - ss["last"]
+                if idle >= GAP_S:
+                    st["gaps"].append((now, idle))
+                ss["bytes"], ss["last"] = b, now
+                if st["down_since"] is not None:
+                    st["came_back"] = (st["down_since"], now)
+                    st["gaps"].append((now, now - st["down_since"]))   # yellow for 10 minutes
+                    st["down_since"] = None
+        for q in (st["reconnects"],):
+            while q and now - q[0] > YELLOW_WINDOW_S:
+                q.popleft()
+        while st["gaps"] and now - st["gaps"][0][0] > YELLOW_WINDOW_S:
+            st["gaps"].popleft()
+        if st["streams"] and st["down_since"] is None:
+            newest = max(s["last"] for s in st["streams"].values())
+            if now - newest >= RED_AFTER_S:
+                st["down_since"] = newest
+        elif st["paused"] and st["down_since"] is None and not st["streams"]:
+            st["down_since"] = now
+
+
+def feed_light(camera_id: str, now: float | None = None) -> dict:
+    """{"state": green|yellow|red|grey, "why": text} for one camera."""
+    now = time.time() if now is None else now
+    st = _FEED.get(camera_id)
+    if not st or (not st["watched"] and not st["paused"] and st["down_since"] is None):
+        why = ("AnyCam does not watch this feed: pre-warm is off in the Configuration tab"
+               if not getattr(anycam_go2rtc, "CFG_PREWARM", True)
+               else "AnyCam does not watch this feed (no RTSP stream in go2rtc yet)")
+        return {"state": "grey", "why": why}
+    if st["down_since"] is not None:
+        why = f"No video for {duration_text(now - st['down_since'])}"
+        if st["paused"]:
+            why += f": {st['paused']}"
+        elif not st["watched"]:
+            why += "; reconnecting"
+        return {"state": "red", "why": why}
+    idle = [now - s["last"] for s in st["streams"].values()]
+    probs = []
+    if idle and max(idle) >= RED_AFTER_S:
+        probs.append("one of its streams has no video")
+    if st["gaps"]:
+        longest = max(g[1] for g in st["gaps"])
+        probs.append(f"{len(st['gaps'])} gap(s) in the video in the last 10 min, "
+                     f"the longest {duration_text(longest)}")
+    if st["reconnects"]:
+        probs.append(f"{len(st['reconnects'])} reconnect(s) in the last 10 min")
+    if probs:
+        return {"state": "yellow", "why": "; ".join(probs).capitalize()}
+    return {"state": "green", "why": "Video arriving steadily; no gaps or reconnects in the last 10 min"}
+
+
+# ── Alerts ───────────────────────────────────────────────────────────────────
+def _name(camera_id: str) -> str:
+    cam = CAMERAS.get(camera_id) or {}
+    return str(cam.get("name") or camera_id)
+
+
+def _clock(t: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+async def _alert_send(camera_id: str, title: str, message: str) -> None:
+    """The Home Assistant notification (replacing the camera's last one) and the phones."""
+    await anycam_motion._ha_notify(title, message, NOTE_PREFIX + re.sub(r"\W", "_", camera_id))
+    for svc in notify_services():
+        try:
+            await anycam_motion._ha_api("POST", f"services/notify/{svc}",
+                                        {"title": title, "message": message,
+                                         "data": {"tag": NOTE_PREFIX + re.sub(r"\W", "_", camera_id)}})
+        except (aiohttp.ClientError, asyncio.TimeoutError) as ex:
+            log.warning(f"FEED [{camera_id}]: notify.{svc} failed: {ex}")
+
+
+async def feed_alerts(now: float) -> None:
+    """Send the alerts the last read calls for."""
+    for camera_id, st in list(_FEED.items()):
+        back = st.pop("came_back", None)
+        if back:
+            gone = back[1] - back[0]
+            if st["alerted"]:
+                st["alerted"] = False
+                log.info(f"FEED [{camera_id}]: video is back after {duration_text(gone)}")
+                await _alert_send(camera_id, f"AnyCam: {_name(camera_id)} is back",
+                            f"{_name(camera_id)} sent no video for {duration_text(gone)}, "
+                            f"from {_clock(back[0])} to {_clock(back[1])}. Its video is back.")
+                ha_event(camera_id, "feed_restored", {"seconds": round(gone)})
+            elif gone >= RED_AFTER_S:
+                log.info(f"FEED [{camera_id}]: no video for {duration_text(gone)}, now back")
+        down = st["down_since"]
+        if down is None or st["alerted"]:
+            continue
+        after = alert_after_s(camera_id)
+        if after is None or now - down < after:
+            continue
+        st["alerted"] = True
+        why = f" ({st['paused']})" if st["paused"] else ""
+        log.warning(f"FEED [{camera_id}]: no video for {duration_text(now - down)} "
+                    f"(alert after {duration_text(after)}){why}")
+        await _alert_send(camera_id, f"AnyCam: {_name(camera_id)} lost its video",
+                    f"No video from {_name(camera_id)} since {_clock(down)} "
+                    f"({duration_text(now - down)}){why}. AnyCam sends another message "
+                    f"when the video is back.")
+        ha_event(camera_id, "feed_lost", {"seconds": round(now - down)})
+
+
+async def feed_loop() -> None:
+    """Read go2rtc's counters every second, for the life of the add-on."""
+    from yarl import URL
+    timeout = aiohttp.ClientTimeout(total=5)
+    await asyncio.sleep(FIRST_CHECK_S)
+    recheck: asyncio.Task | None = None
+    async with anycam_go2rtc._go2rtc_session(timeout=timeout) as session:
+        while True:
+            await asyncio.sleep(CHECK_S)
+            if not anycam_go2rtc._GO2RTC_READY:
+                continue
+            try:
+                async with session.get(URL(anycam_go2rtc._go2rtc_api_url("/api/streams"),
+                                           encoded=True)) as resp:
+                    streams = await resp.json(content_type=None) if resp.status == 200 else None
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                continue
+            if not isinstance(streams, dict):
+                continue
+            now = time.time()
+            feed_step(streams, now)
+            try:
+                await feed_alerts(now)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, RuntimeError) as ex:
+                log.warning(f"FEED: alert failed: {ex}")
+            if recheck is None or recheck.done():       # never holds up the next read
+                recheck = asyncio.create_task(_paused_recheck(time.monotonic()))
+
+
+# ── The keyframe interval (C41) ──────────────────────────────────────────────
+def kf_parse(line: str) -> tuple[float | None, bool] | None:
+    """One ffprobe packet line "pts_time,flags": (time or None, keyframe)."""
+    parts = line.strip().split(",")
+    if len(parts) < 2 or not parts[-1]:
+        return None
+    try:
+        t = float(parts[0])
+    except ValueError:
+        t = None
+    return t, parts[-1].startswith("K")
+
+
+def kf_result(keys: list[float], frames: list[int]) -> dict | None:
+    """From the keyframes' times (and pictures between them): the interval."""
+    gaps = [b - a for a, b in zip(keys, keys[1:]) if b > a]
+    if not gaps:
+        return None
+    return {"min": min(gaps), "max": max(gaps), "avg": sum(gaps) / len(gaps),
+            "n": len(gaps), "frames": (sum(frames) / len(frames)) if frames else None}
+
+
+def _num(v: float) -> str:
+    text = f"{v:.2f}" if v < 1 else f"{v:.1f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def kf_text(res: dict | None) -> str:
+    """ "Every 2 seconds", "Every 1-8 seconds" (it varies: Smart Codec), "Every 1 second"."""
+    if not res:
+        return ""
+    lo, hi, avg = res["min"], res["max"], res["avg"]
+    if hi - lo > max(0.25, 0.2 * avg):
+        return f"Every {_num(lo)}\u2013{_num(hi)} seconds"
+    v = _num(avg)
+    return f"Every {v} second" if v == "1" else f"Every {v} seconds"
+
+
+async def _kf_measure(name: str, camera_id: str) -> None:
+    """Read go2rtc's copy of one stream with ffprobe until KF_WANT keyframes."""
+    entry = _KF[name]
+    url = (f"rtsp://{anycam_go2rtc.GO2RTC_RTSP_USER}:{anycam_go2rtc._GO2RTC_RTSP_PASS}@"
+           f"{anycam_go2rtc.GO2RTC_API_HOST}:{anycam_go2rtc.GO2RTC_RTSP_PORT}/{name}")
+    keys: list[float] = []
+    frames: list[int] = []
+    count = 0
+    started = time.monotonic()
+    async with _KF_SEM:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0",
+                "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", url,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL)
+        except OSError as ex:
+            entry.update(state="failed", at=time.monotonic())
+            log.warning(f"KEYFRAME [{camera_id}]: ffprobe could not start: {ex}")
+            return
+        try:
+            while len(keys) < KF_WANT:
+                left = KF_TIMEOUT_S - (time.monotonic() - started)
+                if left <= 0:
+                    break
+                try:
+                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=left)
+                except asyncio.TimeoutError:
+                    break
+                if not line:
+                    break
+                got = kf_parse(line.decode("utf-8", "replace"))
+                if got is None:
+                    continue
+                t, key = got
+                if t is None:
+                    t = time.monotonic() - started
+                if key:
+                    if keys:
+                        frames.append(count)
+                    keys.append(t)
+                    count = 1
+                elif keys:
+                    count += 1
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.wait()
+    res = kf_result(keys, frames)
+    entry.update(state="done" if res else "failed", result=res, at=time.monotonic())
+    if res:
+        pics = f", {res['frames']:.0f} pictures apart" if res["frames"] else ""
+        log.info(f"KEYFRAME [{camera_id}]: {kf_text(res)} (measured over {res['n']} "
+                 f"interval(s){pics}; {name})")
+    else:
+        log.info(f"KEYFRAME [{camera_id}]: fewer than 2 keyframes in "
+                 f"{KF_TIMEOUT_S:.0f} s ({name})")
+
+
+def kf_status(name: str) -> dict:
+    """Start a measurement when none is fresh; the page asks again until it is done."""
+    camera_id = anycam_go2rtc._GO2RTC_STREAM_CAM.get(name, "")
+    entry = _KF.get(name)
+    now = time.monotonic()
+    if entry and entry["state"] != "measuring" and now - entry["at"] > KF_KEEP_S:
+        entry = None
+    if entry is None:
+        entry = _KF[name] = {"state": "measuring", "at": now, "result": None}
+        asyncio.get_running_loop().create_task(_kf_measure(name, camera_id))
+    out = {"state": entry["state"], "text": kf_text(entry.get("result"))}
+    if entry["state"] == "failed":
+        out["text"] = f"not found in {KF_TIMEOUT_S:.0f} s"
+    return out
+
+
+# ── The page's API ───────────────────────────────────────────────────────────
+async def api_feed_all(request: web.Request) -> web.Response:
+    """GET /api/feed: every camera's light."""
+    now = time.time()
+    return web.json_response({cid: feed_light(cid, now) for cid in list(CAMERAS)})
+
+
+def _choices() -> list[dict]:
+    g = global_alert()
+    return ([{"value": "global", "label": f"As in the Configuration tab ({g})"},
+             {"value": "off", "label": "Off"}]
+            + [{"value": k, "label": k} for k in ALERT_CHOICES])
+
+
+async def api_feed_settings(request: web.Request) -> web.Response:
+    """GET /api/cameras/{id}/feed: the camera's alert choice.
+    POST with {"alert": "global" | "off" | "5s" ... "24h"}: save it."""
+    camera_id = request.match_info.get("camera_id", "")
+    if camera_id not in CAMERAS:
+        return web.json_response({"error": "unknown camera"}, status=404)
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except (ValueError, aiohttp.ContentTypeError):
+            return web.json_response({"error": "JSON body required"}, status=400)
+        choice = str((body or {}).get("alert", ""))
+        if choice not in ("global", "off", *ALERT_CHOICES):
+            return web.json_response({"error": "unknown choice"}, status=400)
+        await asyncio.to_thread(_alerts_load)
+        if choice == "global":
+            _ALERTS.pop(camera_id, None)
+        else:
+            _ALERTS[camera_id] = choice
+        try:
+            await asyncio.to_thread(_alerts_save)
+        except OSError as ex:
+            return web.json_response({"error": f"could not save: {ex}"}, status=500)
+        after = alert_after_s(camera_id)
+        log.info(f"FEED [{camera_id}]: alert set to {choice}"
+                 f" ({'after ' + duration_text(after) if after else 'no alert'})")
+    else:
+        await asyncio.to_thread(_alerts_load)
+    return web.json_response({"alert": alert_choice(camera_id), "global": global_alert(),
+                              "choices": _choices(), "notify": notify_services()})
+
+
+async def api_keyframes(request: web.Request) -> web.Response:
+    """GET /api/keyframes?src=<go2rtc stream name>: the keyframe interval."""
+    name = request.query.get("src", "")
+    if name not in anycam_go2rtc._GO2RTC_STREAMS:
+        return web.json_response({"error": "unknown stream"}, status=404)
+    return web.json_response(kf_status(name))
+
+
+def add_feed_routes(app: web.Application) -> None:
+    app.router.add_get("/api/feed", api_feed_all)
+    app.router.add_get("/api/cameras/{camera_id}/feed", api_feed_settings)
+    app.router.add_post("/api/cameras/{camera_id}/feed", api_feed_settings)
+    app.router.add_get("/api/keyframes", api_keyframes)
