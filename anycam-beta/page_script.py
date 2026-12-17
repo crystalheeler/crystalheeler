@@ -900,12 +900,10 @@ async function _kfAsk(g) {
   } catch (e) {}
   if (_go2rtc !== g) return;
   if (!d) { _kfShow(''); return; }
-  if (d.state === 'measuring') {
-    _kfShow('measuring…');
-    g.kfTid = setTimeout(() => _kfAsk(g), KF_POLL_MS);
-  } else {
-    _kfShow(d.text || '');
-  }
+  // 4.7.0-rc4: live. The add-on measures while this view keeps asking and
+  // updates the reading at every keyframe; it stops soon after the view closes.
+  _kfShow(d.state === 'measuring' ? 'measuring…' : (d.text || ''));
+  g.kfTid = setTimeout(() => _kfAsk(g), KF_POLL_MS);
 }
 function _kfStart(g) {
   if (!g || g.kfFor === g.stream) return;

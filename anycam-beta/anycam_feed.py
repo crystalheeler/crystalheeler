@@ -59,7 +59,7 @@ NOTIFY_RE = re.compile(r"^[a-z0-9_]{1,80}$")
 # ── The keyframe interval (C41) ──────────────────────────────────────────────
 KF_WANT = 4              # keyframes to see (3 intervals)
 KF_TIMEOUT_S = 40.0      # the longest one measurement runs
-KF_KEEP_S = 600.0        # a result is reused this long
+KF_IDLE_S = 10.0         # 4.7.0-rc4: a live measurement stops this long after the page's last ask
 KF_RUNNING_MAX = 2       # measurements at once
 
 _FEED: dict[str, dict] = {}          # camera id -> the camera's feed state
@@ -499,7 +499,12 @@ async def _kf_intra_log(url: str, camera_id: str, name: str) -> None:
 
 
 async def _kf_measure(name: str, camera_id: str) -> None:
-    """Read go2rtc's copy of one stream with ffprobe until KF_WANT keyframes."""
+    """Read go2rtc's copy of one stream with ffprobe while Enhanced View asks.
+
+    4.7.0-rc4 (CrystalHeeler): live, not a saved result. The result is the last
+    KF_WANT - 1 intervals and updates at every keyframe; the measurement runs as
+    long as the page keeps asking (KF_IDLE_S) and stops soon after it closes.
+    """
     entry = _KF[name]
     url = (f"rtsp://{anycam_go2rtc.GO2RTC_RTSP_USER}:{anycam_go2rtc._GO2RTC_RTSP_PASS}@"
            f"{anycam_go2rtc.GO2RTC_API_HOST}:{anycam_go2rtc.GO2RTC_RTSP_PORT}/{name}")
@@ -507,6 +512,8 @@ async def _kf_measure(name: str, camera_id: str) -> None:
     frames: list[int] = []
     count = 0
     started = time.monotonic()
+    last_key = started
+    logged = ""
     async with _KF_SEM:
         asyncio.create_task(_kf_intra_log(url, camera_id, name))   # 4.7.0-rc3: logged only
         try:
@@ -520,14 +527,18 @@ async def _kf_measure(name: str, camera_id: str) -> None:
             log.warning(f"KEYFRAME [{camera_id}]: ffprobe could not start: {ex}")
             return
         try:
-            while len(keys) < KF_WANT:
-                left = KF_TIMEOUT_S - (time.monotonic() - started)
-                if left <= 0:
-                    break
+            while True:
+                now = time.monotonic()
+                if now - entry["asked"] > KF_IDLE_S:
+                    break                                   # Enhanced View closed
+                if now - last_key > KF_TIMEOUT_S:
+                    if not entry.get("result"):
+                        entry["state"] = "failed"
+                    break                                   # no keyframe for 40 s
                 try:
-                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=left)
+                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=1.0)
                 except asyncio.TimeoutError:
-                    break
+                    continue
                 if not line:
                     break
                 got = kf_parse(line.decode("utf-8", "replace"))
@@ -537,10 +548,21 @@ async def _kf_measure(name: str, camera_id: str) -> None:
                 if t is None:
                     t = time.monotonic() - started
                 if key:
+                    last_key = time.monotonic()
                     if keys:
                         frames.append(count)
                     keys.append(t)
                     count = 1
+                    keys, frames = keys[-KF_WANT:], frames[-(KF_WANT - 1):]
+                    res = kf_result(keys, frames)
+                    if res:
+                        entry.update(state="live", result=res, at=time.monotonic())
+                        text = kf_text(res)
+                        if text != logged:                  # a log line when the reading changes
+                            logged = text
+                            pics = f", {res['frames']:.0f} pictures apart" if res["frames"] else ""
+                            log.info(f"KEYFRAME [{camera_id}]: {text} (last {res['n']} "
+                                     f"interval(s){pics}; {name})")
                 elif keys:
                     count += 1
         finally:
@@ -550,27 +572,24 @@ async def _kf_measure(name: str, camera_id: str) -> None:
                 except ProcessLookupError:
                     pass
             await proc.wait()
-    res = kf_result(keys, frames)
-    entry.update(state="done" if res else "failed", result=res, at=time.monotonic())
-    if res:
-        pics = f", {res['frames']:.0f} pictures apart" if res["frames"] else ""
-        log.info(f"KEYFRAME [{camera_id}]: {kf_text(res)} (measured over {res['n']} "
-                 f"interval(s){pics}; {name})")
-    else:
+            entry["running"] = False
+    if entry["state"] == "failed":
         log.info(f"KEYFRAME [{camera_id}]: fewer than 2 keyframes in "
                  f"{KF_TIMEOUT_S:.0f} s ({name})")
 
 
 def kf_status(name: str) -> dict:
-    """Start a measurement when none is fresh; the page asks again until it is done."""
+    """The live reading; starts a measurement when none runs. The page asks every 2 s."""
     camera_id = anycam_go2rtc._GO2RTC_STREAM_CAM.get(name, "")
     entry = _KF.get(name)
     now = time.monotonic()
-    if entry and entry["state"] != "measuring" and now - entry["at"] > KF_KEEP_S:
-        entry = None
-    if entry is None:
-        entry = _KF[name] = {"state": "measuring", "at": now, "result": None}
+    if entry is None or not entry.get("running"):
+        old = (entry or {}).get("result")
+        state = "live" if old else ("failed" if entry and entry["state"] == "failed" else "measuring")
+        entry = _KF[name] = {"state": state, "at": now,
+                             "result": old, "running": True, "asked": now}
         asyncio.get_running_loop().create_task(_kf_measure(name, camera_id))
+    entry["asked"] = now
     out = {"state": entry["state"], "text": kf_text(entry.get("result"))}
     if entry["state"] == "failed":
         out["text"] = f"not found in {KF_TIMEOUT_S:.0f} s"
