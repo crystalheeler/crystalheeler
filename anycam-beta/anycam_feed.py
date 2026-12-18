@@ -34,11 +34,12 @@ from aiohttp import web
 from anycam_host import H
 import anycam_go2rtc
 import anycam_motion
+import anycam_probe                                 # 4.7.0-rc6 (C43)
 
 log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
-NEEDS = ('CAMERAS', 'CFG_FEED_ALERT', 'CFG_FEED_NOTIFY', 'DATA_DIR', 'ha_event')
+NEEDS = ('CAMERAS', 'CFG_FEED_ALERT', 'CFG_FEED_NOTIFY', 'DATA_DIR', 'decrypt_creds', 'ha_event')
 
 # ── The light (C39) ──────────────────────────────────────────────────────────
 CHECK_S = 1.0            # go2rtc's counters are read this often
@@ -650,8 +651,37 @@ async def api_keyframes(request: web.Request) -> web.Response:
     return web.json_response(kf_status(name))
 
 
+async def api_encoder(request: web.Request) -> web.Response:
+    """GET /api/cameras/{id}/encoder: 4.7.0-rc6 (C43). The camera's own ONVIF
+    video encoder settings (I-frame interval, frame rate), read only, with the
+    login AnyCam keeps for it. Nothing is changed on the camera."""
+    camera_id = request.match_info.get("camera_id", "")
+    camera = CAMERAS.get(camera_id)
+    if not camera:
+        return web.json_response({"error": "unknown camera"}, status=404)
+    if not camera.get("onvif") and not camera.get("xaddrs"):
+        return web.json_response({"error": "AnyCam did not find ONVIF on this camera"})
+    user = pw = ""
+    if camera.get("credentials"):
+        try:
+            user, pw = decrypt_creds(camera["credentials"])
+        except Exception:                                   # noqa: BLE001 - a bad token is no login
+            user = pw = ""
+    url = anycam_probe._onvif_media_url(camera.get("ip", ""), camera.get("port", 80),
+                                        camera.get("xaddrs", ""))
+    encoders, error = await asyncio.to_thread(anycam_probe.onvif_get_encoders, url, user, pw)
+    lines = [anycam_probe.onvif_encoder_text(e) for e in encoders]
+    for line in lines:
+        log.info(f"ONVIF ENCODER [{camera_id}]: {line}")
+    if error:
+        log.info(f"ONVIF ENCODER [{camera_id}]: not read: {error}")
+    return web.json_response({"encoders": encoders, "text": lines, "error": error,
+                              "login": bool(user)})
+
+
 def add_feed_routes(app: web.Application) -> None:
     app.router.add_get("/api/feed", api_feed_all)
     app.router.add_get("/api/cameras/{camera_id}/feed", api_feed_settings)
     app.router.add_post("/api/cameras/{camera_id}/feed", api_feed_settings)
     app.router.add_get("/api/keyframes", api_keyframes)
+    app.router.add_get("/api/cameras/{camera_id}/encoder", api_encoder)
