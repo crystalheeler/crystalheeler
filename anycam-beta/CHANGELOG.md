@@ -1,3 +1,147 @@
+## 4.7.0-rc7
+
+Alerts name the camera as its card does. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Fixed
+
+- **Alerts used the name a camera reports about itself.** A feed alert said "AnyCam: IPCAM is back" for a camera whose card says Microseven, because the alert used the camera's raw name. Feed alerts and the night-mode note now use the card's name: your own name if you renamed the camera, otherwise the manufacturer when the camera's own name is generic (IPCAM, IP Camera, an address or a serial).
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
+## 4.7.0-rc3
+
+A rescan no longer asks for a login on a camera that is busy streaming. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Bugs fixed
+
+- **The ESP32 boards asked for a login after an update.** The check scan after an update probed the boards while pre-warm held them. A CamProxy board serves one RTSP client at a time and gives a second one no answer, and AnyCam took that silence for a password request. A rescan now keeps a camera it already had when go2rtc is receiving its video at that moment, and keeps a known, working camera that gives no answer, unless it really asked for a password. A new camera that gives no answer still gets a login card, as before.
+
+### Changed
+
+- **The log shows the I-frame spacing too.** Next to the keyframe line, the log now says how far apart the camera's I-frames are and how many of them are full keyframes, to explain a keyframe interval longer than the camera's I-frame setting. Enhanced View's text is unchanged.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
+## 4.7.0-rc4
+
+Enhanced View's keyframe line is live. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Changed
+
+- **Detected Keyframe Interval is measured live.** Before, AnyCam measured once and showed that result for 10 minutes. Now it measures the whole time Enhanced View is open and updates the line at every keyframe, over the last three intervals. The first reading appears after two keyframes; the measurement stops about 10 seconds after Enhanced View closes. The log notes each change.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
+## 4.7.0-rc3
+
+A rescan no longer asks for a login on a camera that is busy streaming. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Bugs fixed
+
+- **The ESP32 boards asked for a login after an update.** The check scan after an update probed the boards while pre-warm held them. A CamProxy board serves one RTSP client at a time and gives a second one no answer, and AnyCam took that silence for a password request. A rescan now keeps a camera it already had when go2rtc is receiving its video at that moment, and keeps a known, working camera that gives no answer, unless it really asked for a password. A new camera that gives no answer still gets a login card, as before.
+
+### Changed
+
+- **The log shows the I-frame spacing too.** Next to the keyframe line, the log now says how far apart the camera's I-frames are and how many of them are full keyframes, to explain a keyframe interval longer than the camera's I-frame setting. Enhanced View's text is unchanged.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
+## 4.7.0-rc5
+
+The ESP32 boards' lights stay green after a restart. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Fixed
+
+- **Grey lights on ESP32 boards after a restart.** A board serves one RTSP client. When the card picture reader started before go2rtc was ready, it read the board directly and kept that one slot, so go2rtc's pre-warm got nothing ("streams: EOF") and the light stayed grey. The reader now moves to go2rtc's copy once go2rtc is ready (once per run).
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
+## 4.7.0-rc3
+
+A rescan no longer asks for a login on a camera that is busy streaming. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Bugs fixed
+
+- **The ESP32 boards asked for a login after an update.** The check scan after an update probed the boards while pre-warm held them. A CamProxy board serves one RTSP client at a time and gives a second one no answer, and AnyCam took that silence for a password request. A rescan now keeps a camera it already had when go2rtc is receiving its video at that moment, and keeps a known, working camera that gives no answer, unless it really asked for a password. A new camera that gives no answer still gets a login card, as before.
+
+### Changed
+
+- **The log shows the I-frame spacing too.** Next to the keyframe line, the log now says how far apart the camera's I-frames are and how many of them are full keyframes, to explain a keyframe interval longer than the camera's I-frame setting. Enhanced View's text is unchanged.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
+## 4.7.0-rc4
+
+Enhanced View's keyframe line is live. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Changed
+
+- **Detected Keyframe Interval is measured live.** Before, AnyCam measured once and showed that result for 10 minutes. Now it measures the whole time Enhanced View is open and updates the line at every keyframe, over the last three intervals. The first reading appears after two keyframes; the measurement stops about 10 seconds after Enhanced View closes. The log notes each change.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
+## 4.7.0-rc3
+
+A rescan no longer asks for a login on a camera that is busy streaming. This is a release candidate for the AnyCam (Beta) add-on.
+
+### Bugs fixed
+
+- **The ESP32 boards asked for a login after an update.** The check scan after an update probed the boards while pre-warm held them. A CamProxy board serves one RTSP client at a time and gives a second one no answer, and AnyCam took that silence for a password request. A rescan now keeps a camera it already had when go2rtc is receiving its video at that moment, and keeps a known, working camera that gives no answer, unless it really asked for a password. A new camera that gives no answer still gets a login card, as before.
+
+### Changed
+
+- **The log shows the I-frame spacing too.** Next to the keyframe line, the log now says how far apart the camera's I-frames are and how many of them are full keyframes, to explain a keyframe interval longer than the camera's I-frame setting. Enhanced View's text is unchanged.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Stop one before starting the other. The Beta keeps its own cameras and passwords: enter the passwords once; zones can be restored from the settings copies.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.7.0-rc6
 
 AnyCam can read a camera's own encoder settings over ONVIF. This is a release candidate for the AnyCam (Beta) add-on.

@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import os
+import re
 import time
 from PIL import Image
 from aiohttp import web
@@ -1964,7 +1965,7 @@ async def _night_expectation_check(camera_id: str, ms: dict, now: float) -> None
                    f"may be forced to black-and-white, or something is wrong. Night "
                    f"boost stays on until it shows colour.")
         ms["night_note"] = msg
-        name = (CAMERAS.get(camera_id) or {}).get("name") or camera_id
+        name = display_name(camera_id)                      # 4.7.0-rc7 (B116)
         log.warning(f"Motion [{camera_id}]: {msg}")
         await _ha_notify(f"AnyCam: {name}", msg, f"anycam_night_{camera_id}_{kind}")
 
@@ -2032,6 +2033,39 @@ async def _ha_location_refresh() -> None:
               for k, ts in _sun_events_around(time.time())
               if abs(ts - time.time()) < 86400]
         log.info("Night: Home Assistant location received; next " + ", ".join(ev[:4]))
+
+
+_GENERIC_NAME_RE = re.compile(r"^(ip\s*cam(era)?|network\s*camera|camera|onvif[\s_-]*(device|camera)?"
+                              r"|webcam|video\s*server|general|generic)$", re.I)
+
+
+def is_generic_name(s: str) -> bool:
+    """4.7.0-rc7 (B116): page_script's _isGenericCamName, for names AnyCam shows in alerts."""
+    t = (s or "").strip()
+    if not t or _GENERIC_NAME_RE.match(t):
+        return True
+    if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", t) or re.match(r"^[A-Z0-9]{6,}(-[A-Z0-9]+)+$", t):
+        return True
+    if "." in t:
+        left = t.split(".")[0]
+        if re.match(r"^[A-F0-9]{4,}$", left) or re.match(r"^[A-Z0-9]{6,}(-[A-Z0-9]+)*$", left):
+            return True
+        if re.search(r"\.(local|lan|home|localdomain|attlocal\.net|hsd1\.[a-z]+\.comcast\.net"
+                     r"|fios-router\.home)$", t, re.I):
+            return True
+        if re.match(r"^[a-z][a-z0-9]{2,15}\.[a-z0-9]+(\.[a-z0-9]+)+$", t, re.I):
+            return True
+    return False
+
+
+def display_name(camera_id: str) -> str:
+    """4.7.0-rc7 (B116): the name on the camera's card (page_script displayName), so an
+    alert names the camera as AnyCam shows it, not as it reports itself ("IPCAM")."""
+    cam = CAMERAS.get(camera_id) or {}
+    name = str(cam.get("name") or "")
+    if cam.get("manufacturer") and is_generic_name(name):
+        return str(cam["manufacturer"])
+    return name or str(cam.get("hostname") or "") or str(cam.get("ip") or "") or camera_id
 
 
 async def _ha_notify(title: str, message: str, notification_id: str) -> None:

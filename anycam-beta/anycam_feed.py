@@ -298,8 +298,8 @@ def feed_light(camera_id: str, now: float | None = None) -> dict:
 
 # ── Alerts ───────────────────────────────────────────────────────────────────
 def _name(camera_id: str) -> str:
-    cam = CAMERAS.get(camera_id) or {}
-    return str(cam.get("name") or camera_id)
+    """The camera's name as its card shows it (4.7.0-rc7, B116)."""
+    return anycam_motion.display_name(camera_id)
 
 
 def _clock(t: float) -> str:
