@@ -240,6 +240,17 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
 .camera-card.card-rec{{border-color:var(--red);animation:recpulse 1.6s ease-in-out infinite}}
 #focus-overlay.card-rec{{box-shadow:inset 0 0 0 3px var(--red)}}
 @media (prefers-reduced-motion:reduce){{.camera-card.card-rec{{animation:none;box-shadow:0 0 0 2px var(--red)}}}}
+/* 4.7.0 (C39): each feed's light, upper right of the picture; a tap tells why */
+.feed-light{{position:absolute;top:7px;right:7px;width:13px;height:13px;border-radius:50%;z-index:4;cursor:pointer;background:#777;border:1.5px solid rgba(0,0,0,.65);box-shadow:0 0 4px rgba(0,0,0,.9)}}
+.feed-light::after{{content:'';position:absolute;inset:-9px}}
+.feed-light.fl-green{{background:#43a047}}
+.feed-light.fl-yellow{{background:#f5b942}}
+.feed-light.fl-red{{background:#e53935;animation:pulse 1.2s ease-in-out infinite}}
+.feed-light.fl-grey{{background:#777;opacity:.7}}
+#focus-feed-light{{top:15px;top:calc(15px + env(safe-area-inset-top));right:58px;width:15px;height:15px;z-index:9002}}
+@media (prefers-reduced-motion:reduce){{.feed-light.fl-red{{animation:none}}}}
+/* 4.7.0 (C41): the keyframe interval, in Enhanced View's bar */
+#focus-kf{{font-size:.74rem;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}}
 /* 4.1.2 (C35): this device's live mode, in Enhanced View's bar */
 .fz-live{{display:flex;align-items:center;gap:4px;font-size:12px;color:#ddd}}
 .fz-live select{{background:#222;color:#ddd;border:1px solid #555;border-radius:4px;font-size:12px;padding:1px 2px}}
@@ -625,6 +636,12 @@ header h1{{cursor:pointer}}
       (Settings, System, Storage, Add network storage, usage Media); it appears as
       /media/&lt;name&gt;. To copy recordings to a server by SFTP, FTPS or FTP, use Remote Storage.</div>
     <button class="btn btn-ghost btn-sm" onclick="openUpload(_csCamId)">&#x21E7; Remote Storage</button>
+    <div class="cs-section">Feed lost alert</div>
+    <label class="cs-full">Notify when this camera sends no video for<select id="cs-feed" onchange="csFeedSave()"></select></label>
+    <div class="cs-help">A Home Assistant notification, and another when the video is back. The light in
+      the upper right of the picture shows the feed now: green steady, yellow gaps or reconnects in the
+      last 10 minutes, red no video, grey not watched (pre-warm off, or not an RTSP camera).
+      <span id="cs-feed-notify"></span></div>
     <div class="cs-error" id="cs-error"></div>
     <div class="modal-btns">
       <button class="btn btn-ghost btn-sm" id="cs-reset" onclick="resetCamSettings()" style="margin-right:auto">Defaults</button>
@@ -811,6 +828,8 @@ header h1{{cursor:pointer}}
 <!-- ── Focus / full-screen enhanced view overlay ──────────────────────────── -->
 <div id="focus-overlay" style="display:none">
   <button id="focus-close" onclick="closeFocus()" title="Exit enhanced view (Esc)">&#x2715;</button>
+  <span id="focus-feed-light" class="feed-light fl-grey" style="display:none" role="img" aria-label="Feed"
+        onclick="feedFocusWhy()"></span>
   <div id="focus-warning" style="display:none">
     <span id="focus-warn-text"></span>
     <button onclick="document.getElementById('focus-warning').style.display='none'">OK</button>
@@ -846,6 +865,7 @@ header h1{{cursor:pointer}}
   </div>
   <div id="focus-bar">
     <div id="focus-info">Loading…</div>
+    <div id="focus-kf" style="display:none"></div>
     <div id="focus-zone-ctl">
       <label class="fz-show"><input type="checkbox" id="focus-zone-show" onchange="zoneShowToggle()"> Show zones</label>
       <button class="btn btn-ghost btn-sm" onclick="zoneEditOpen()">Zones</button>

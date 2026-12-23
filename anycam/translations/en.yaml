@@ -110,6 +110,23 @@ configuration:
       settings copies or a recording that waits for Remote Storage. Stop
       makes no new recordings until the use falls below the limit; live
       view and motion detection go on. Both show a notification.
+  feed_alert_after:
+    name: Feed Lost Alert After
+    description: >-
+      Default 1min. When a camera sends no video for this long, AnyCam
+      shows a notification in Home Assistant, and another when the video is
+      back. Off sends none. Each camera can choose its own time, or Off, in
+      its cog menu; there "As in the Configuration tab" uses this one.
+      Times under 30s can report a camera's normal reconnects. AnyCam
+      watches the cameras that pre-warm keeps connected (RTSP cameras), so
+      Pre-warm Live Streams must be ON.
+  feed_alert_notify:
+    name: Feed Lost Alert Notify Services
+    description: >-
+      Optional. Also send the feed-lost and video-back messages to these
+      notify services, separated by commas, such as
+      mobile_app_my_phone (Settings, Developer tools, Actions lists them as
+      notify.mobile_app_...). Empty: the Home Assistant notification only.
   log_debug:
     name: Log Debug
     description: >-

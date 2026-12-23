@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 
 import anycam_net                                   # 4.2.0 (B92)
+import anycam_feed                                  # 4.7.0-rc3 (B114): is a camera live now
 from anycam_host import H
 from camera_db import CAMERA_DB       # 3.5.0 (D2): the scan's port list
 from anycam_brand import (
@@ -1294,6 +1295,23 @@ async def run_verification_scan(prev_version: str = "unknown") -> None:
         )
 
 
+def _known_ready(prev: dict | None) -> bool:
+    """4.7.0-rc3 (B114): a camera AnyCam already had, working, with a stream."""
+    return bool(prev) and prev.get("status") == "ready" and bool(prev.get("stream_url"))
+
+
+def _known_and_live(cid: str, prev: dict | None) -> bool:
+    """4.7.0-rc3 (B114): a known, working camera whose video go2rtc receives right now."""
+    return _known_ready(prev) and anycam_feed.receiving(cid)
+
+
+def _asked_for_login(host_meta: dict | None) -> bool:
+    """4.7.0-rc3 (B114): the camera really asked for a password (a 401 or a rejected login)."""
+    meta = host_meta or {}
+    return bool(meta.get("rtsp_needs_password") or meta.get("rtsp_auth_realm")
+                or meta.get("rtsp_auth_scheme") or meta.get("login_rejected"))
+
+
 async def _probe_host_port(ip: str, port: int, hostname: str,
                             initial_protocol: str, prev: dict,
                             verdict: str, reason: str, loop: asyncio.AbstractEventLoop,
@@ -1447,6 +1465,13 @@ async def _probe_host_port(ip: str, port: int, hostname: str,
         return cam
 
     if initial_protocol in ("RTSP", "DVR"):
+        # 4.7.0-rc3 (B114): a camera go2rtc is receiving video from right now is
+        # alive and its stored stream works; probing it again proves nothing, and
+        # a camera that serves one RTSP client (CamProxy boards) gives the probe
+        # no answer while pre-warm holds it.
+        if _known_and_live(cid, prev):
+            log.info(f"  {cid}: go2rtc is receiving its video now; kept as it was, not probed")
+            return dict(prev)
         # 3.8.0-rc1.0 (B54): a scan walk stops at the first 401, no Layer 2
         url = await loop.run_in_executor(
             _THREAD_POOL, lambda: find_rtsp_path(ip, port, "", "", host_meta, scan=True))
@@ -1469,6 +1494,12 @@ async def _probe_host_port(ip: str, port: int, hostname: str,
                 cam = base("RTSP", url, "ready")
                 cam["credentials"] = prev_creds
                 return await _enrich_with_details(cam, url, "RTSP")
+        # 4.7.0-rc3 (B114): silence is not a login. A known, working camera
+        # that gave no 401 (busy, rebooting, one RTSP client) is kept as it was.
+        if _known_ready(prev) and not _asked_for_login(host_meta):
+            log.info(f"  {cid}: no stream answered and no login was asked for; "
+                     f"kept as it was (status {prev.get('status')})")
+            return dict(prev)
         cam = base("RTSP", "", "needs_credentials")
         cam["requires_credentials"] = True
         return cam

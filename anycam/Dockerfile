@@ -138,11 +138,10 @@ RUN apt-get update \
 # ffmpeg entry above, GitHub release assets are immutable, so an exact pin
 # does not rot here.
 #
-# 4.6.2 (B113): AnyCam ships its own build of go2rtc v1.9.14 with two crash
-# fixes (go2rtc/patches/; upstream AlexxIT/go2rtc#2846). go2rtc/build.sh
-# rebuilds it from the official source with upstream's flags and runs the
-# patches' tests; go2rtc/SHA256SUMS holds the digests pinned below. The
-# binaries are assets of this repository's GO2RTC_RELEASE release.
+# 4.7.0: AnyCam ships the official go2rtc v1.11.0 again. It has both fixes
+# 4.6.2 (B113) carried as patches (the MJPEG mid-frame join, upstream commit
+# 2e5b5b6, and the streams map lock, 5b3a7ef), so AnyCam's own build ended.
+# The digests below are the ones GitHub lists for the release assets.
 #
 # www/video-rtc.js is vendored from the same upstream tag and must move with
 # it: the browser player and this binary speak one WebSocket protocol.
@@ -151,17 +150,16 @@ RUN apt-get update \
 # unverified binary into an addon that runs with full_access. Running
 # `go2rtc -version` afterwards also proves the binary executes on this
 # architecture, so a wrong-arch download fails here and not at runtime.
-ARG GO2RTC_VERSION=v1.9.14
-ARG GO2RTC_RELEASE=go2rtc-1.9.14-anycam.1
-ARG GO2RTC_SHA256_ARM64=91a0bb89a2005f3bdefe2ae570bb39ab465d4960d64e90352656afe10a73f7bf
-ARG GO2RTC_SHA256_AMD64=49ae5d551d71dc8aae34bb3c9b2642c70032c88ff215d1fe9d0ba987e0a3193c
+ARG GO2RTC_VERSION=v1.11.0
+ARG GO2RTC_SHA256_ARM64=876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0
+ARG GO2RTC_SHA256_AMD64=1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c
 RUN case "${BUILD_ARCH}" in \
         aarch64) GO2RTC_ARCH=arm64; GO2RTC_SHA256="${GO2RTC_SHA256_ARM64}" ;; \
         amd64)   GO2RTC_ARCH=amd64; GO2RTC_SHA256="${GO2RTC_SHA256_AMD64}" ;; \
         *) echo "go2rtc: no build for arch ${BUILD_ARCH}" >&2; exit 1 ;; \
     esac \
     && curl -fsSL -o /usr/local/bin/go2rtc \
-        "https://github.com/crystalheeler/anycam/releases/download/${GO2RTC_RELEASE}/go2rtc_linux_${GO2RTC_ARCH}" \
+        "https://github.com/AlexxIT/go2rtc/releases/download/${GO2RTC_VERSION}/go2rtc_linux_${GO2RTC_ARCH}" \
     && echo "${GO2RTC_SHA256}  /usr/local/bin/go2rtc" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/go2rtc \
     && echo "==> go2rtc installed:" && /usr/local/bin/go2rtc -version
@@ -176,7 +174,7 @@ COPY anycam_go2rtc.py anycam_host.py anycam_motion.py /
 COPY anycam_page.py anycam_probe.py anycam_scan.py /
 COPY anycam_snap.py anycam_storage.py anycam_mjpeg.py anycam_zones.py /
 COPY anycam_upload.py anycam_gate.py anycam_backup.py anycam_objects.py /
-COPY anycam_net.py anycam_disk.py anycam_ha.py /
+COPY anycam_net.py anycam_disk.py anycam_ha.py anycam_feed.py /
 # 4.4.0 (D10, D11): the Home Assistant integration AnyCam copies into custom_components
 COPY ha_integration/anycam /ha_integration/anycam
 # 3.8.2 (B65): go2rtc runs the connection gate as its ffmpeg program.

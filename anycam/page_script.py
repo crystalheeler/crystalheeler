@@ -824,6 +824,94 @@ async function syncMotion(redraw) {
 }
 setInterval(() => syncMotion(true), 3000);
 
+/* ── 4.7.0 (C39): each feed's light ─────────────────────────────────────────
+ * Green: video arriving steadily. Yellow: gaps, reconnects or one stream
+ * down in the last 10 minutes, or (Enhanced View) poor seconds on this
+ * device. Red: no video now. Grey: AnyCam does not watch this feed. The
+ * add-on judges it from go2rtc's counters, once a second, whether or not
+ * anyone is looking; this page asks every 2 s. A tap shows why. */
+const FEED_POLL_MS = 2000;
+const FEED_DEVICE_POOR = 3;        // poor seconds in the last 15 on this device: yellow
+const FEED_LABEL = {green: 'Feed steady', yellow: 'Feed unsteady', red: 'No video', grey: 'Feed not watched'};
+const _feedState = {};             // camId -> {state, why}
+
+function _feedLook(camId) {
+  const f = _feedState[camId] || {state: 'grey', why: 'Waiting for the add-on'};
+  let state = f.state, why = f.why;
+  const g = _go2rtc;
+  if (g && g.camId === camId && g.q && g.played && state === 'green') {
+    const poor = g.q.poor.slice(-QUALITY_WINDOW_S).reduce((a, b) => a + b, 0);
+    if (poor >= FEED_DEVICE_POOR) { state = 'yellow'; why = 'On this device: ' + _qualityWhy(g.q); }
+  }
+  return {state, why};
+}
+function feedLightHTML(cam) {
+  if (cam.status !== 'ready') return '';
+  const f = _feedLook(cam.id);
+  return '<span class="feed-light fl-' + f.state + '" data-feed="' + esc(cam.id) + '" role="img"'
+       + ' aria-label="' + esc(FEED_LABEL[f.state]) + '" title="' + esc(FEED_LABEL[f.state] + ': ' + f.why) + '"'
+       + ' onclick="event.stopPropagation();feedWhy(' + jsArg(cam.id) + ')"></span>';
+}
+function _feedPaint(el, camId) {
+  const f = _feedLook(camId);
+  el.className = el.className.replace(/\bfl-\w+/g, '').trim() + ' fl-' + f.state;
+  el.title = FEED_LABEL[f.state] + ': ' + f.why;
+  el.setAttribute('aria-label', FEED_LABEL[f.state]);
+}
+function feedWhy(camId) {
+  const f = _feedLook(camId);
+  showToast(FEED_LABEL[f.state] + ': ' + f.why, f.state === 'red');
+}
+function feedFocusWhy() { if (_focusCamId) feedWhy(_focusCamId); }
+function _feedFocusPaint() {
+  const el = document.getElementById('focus-feed-light');
+  if (!el) return;
+  el.style.display = _focusCamId ? '' : 'none';
+  if (_focusCamId) _feedPaint(el, _focusCamId);
+}
+async function syncFeed() {
+  try {
+    const all = await (await fetch(BASE + '/api/feed')).json();
+    Object.keys(all || {}).forEach(id => { _feedState[id] = all[id]; });
+  } catch (e) { return; }
+  document.querySelectorAll('.feed-light[data-feed]').forEach(el => {
+    try { _feedPaint(el, el.dataset.feed); } catch (e) {}
+  });
+  _feedFocusPaint();
+}
+setInterval(syncFeed, FEED_POLL_MS);
+
+/* ── 4.7.0 (C41): the keyframe interval, in Enhanced View ────────────────
+ * The add-on reads go2rtc's copy of the stream Enhanced View plays until it
+ * has seen 4 keyframes (at most 40 s), and keeps the answer 10 minutes. */
+const KF_POLL_MS = 2000;
+function _kfShow(text) {
+  const el = document.getElementById('focus-kf');
+  if (!el) return;
+  el.textContent = text ? 'Detected Keyframe Interval: ' + text : '';
+  el.style.display = text ? '' : 'none';
+}
+async function _kfAsk(g) {
+  if (_go2rtc !== g || !g.stream) return;
+  let d = null;
+  try {
+    const r = await fetch(BASE + '/api/keyframes?src=' + encodeURIComponent(g.stream));
+    d = r.ok ? await r.json() : null;
+  } catch (e) {}
+  if (_go2rtc !== g) return;
+  if (!d) { _kfShow(''); return; }
+  // 4.7.0-rc4: live. The add-on measures while this view keeps asking and
+  // updates the reading at every keyframe; it stops soon after the view closes.
+  _kfShow(d.state === 'measuring' ? 'measuring…' : (d.text || ''));
+  g.kfTid = setTimeout(() => _kfAsk(g), KF_POLL_MS);
+}
+function _kfStart(g) {
+  if (!g || g.kfFor === g.stream) return;
+  g.kfFor = g.stream;
+  clearTimeout(g.kfTid);
+  _kfAsk(g);
+}
+
 /* ── Camera settings: the cog menu (2.6.6) ───────────────────────────────
  * One camera's motion and recording settings. The sensitivity slider runs
  * from 1 (left, least sensitive) to 100 (right, most sensitive) and shows
@@ -841,6 +929,7 @@ async function openCamSettings(camId) {
   document.getElementById('cs-error').textContent = '';
   document.getElementById('cam-settings-modal').classList.add('open');
   await _csLoad(true);
+  _csFeedLoad(camId);                 // 4.7.0 (C40)
   clearInterval(_csTimer);
   _csTimer = setInterval(() => _csLoad(false), 3000);
 }
@@ -884,6 +973,36 @@ function _csFill(d) {
     .forEach(id => { document.getElementById(id).disabled = off; });
   document.getElementById('cs-global').style.display = off ? '' : 'none';
   _csZonesFill(d, off);
+}
+
+/* 4.7.0 (C40): the feed-lost alert. Saved when it changes, also while the
+ * Configuration tab's global recording settings are on (it is not one of them). */
+async function _csFeedLoad(camId) {
+  const sel = document.getElementById('cs-feed');
+  if (!sel) return;
+  let d;
+  try {
+    d = await (await fetch(BASE + '/api/cameras/' + encodeURIComponent(camId) + '/feed')).json();
+  } catch (e) { return; }
+  if (camId !== _csCamId || !d || !d.choices) return;
+  sel.innerHTML = d.choices.map(c => '<option value="' + esc(c.value) + '">' + esc(c.label) + '</option>').join('');
+  sel.value = d.alert;
+  document.getElementById('cs-feed-notify').textContent = (d.notify && d.notify.length)
+    ? 'Also sent to: ' + d.notify.map(n => 'notify.' + n).join(', ') + '.'
+    : 'Sent as a Home Assistant notification. To reach a phone too, add its notify service in the Configuration tab (Feed Lost Alert Notify Services).';
+}
+async function csFeedSave() {
+  const camId = _csCamId, sel = document.getElementById('cs-feed');
+  if (!camId || !sel) return;
+  const err = document.getElementById('cs-error');
+  try {
+    const r = await fetch(BASE + '/api/cameras/' + encodeURIComponent(camId) + '/feed',
+                          {method: 'POST', headers: {'Content-Type': 'application/json'},
+                           body: JSON.stringify({alert: sel.value})});
+    const d = await r.json();
+    if (!r.ok) { err.textContent = d.error || 'Could not save'; return; }
+    showToast('Feed lost alert saved');
+  } catch (e) { err.textContent = 'Could not save: ' + e; }
 }
 
 /* 4.0.0 (C32): the engine. Each camera keeps its own choice, also in global mode,
@@ -2280,6 +2399,8 @@ function _go2rtcUpdateInfo() {
     esc(displayName(g.cam)) + ' — <b>' + esc(lv ? lv.name : 'Full') + (g.played ? '' : ' (connecting…)')
     + ':</b> ' + res + ' · ' + fps + (g.codec ? ' · ' + esc(g.codec) : '') + how;
   infoEl.title = g.played ? 'Plays over ' + g.mode : '';
+  if (g.played) _kfStart(g);          // 4.7.0 (C41)
+  _feedFocusPaint();                  // 4.7.0 (C39)
   _liveSoundButton();
   _qualityMenu();
 }
@@ -2340,6 +2461,8 @@ function _go2rtcUnmount() {
   _go2rtcStatsTid = null;
   const g = _go2rtc;
   _go2rtc = null;
+  if (g) clearTimeout(g.kfTid);       // 4.7.0 (C41)
+  _kfShow('');
   if (g && g.el) {
     g.el.onanycam = null;
     // Close the socket and peer connection now. Removing the element alone
@@ -2881,6 +3004,7 @@ async function closeFocus() {
   _focusCamId  = null;
   _focusEngine = null;
   _go2rtcUnmount();         // no-op unless live view was playing
+  _feedFocusPaint();        // 4.7.0 (C39)
   clearTimeout(_focusTimer);
   clearTimeout(_focus4kWarnTimer);
   await fetch(BASE + '/snap/focus', {method: 'DELETE'}).catch(() => {});
@@ -4222,7 +4346,7 @@ function cardHTML(cam) {
       + '</span>'
     : '';
 
-  return '<div class="feed-wrap">' + feedHTML(cam) + '</div>'
+  return '<div class="feed-wrap">' + feedHTML(cam) + feedLightHTML(cam) + '</div>'   // 4.7.0 (C39)
     + '<div class="card-info">'
     // 3.1.0 (D3): drag here to move the card
     + '<span class="card-drag" title="Drag to move this card" aria-label="Move card"'

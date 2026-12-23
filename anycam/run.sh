@@ -43,6 +43,9 @@ export MOTION_CALIBRATION_LOG=$(bashio::config 'motion_calibration_log')
 export STORAGE_WARNING_PCT=$(bashio::config 'storage_warning_pct')
 export STORAGE_FULL_PCT=$(bashio::config 'storage_full_pct')
 export STORAGE_FULL_ACTION=$(bashio::config 'storage_full_action')
+# 4.7.0 (C40): the feed-lost alert
+export FEED_ALERT_AFTER=$(bashio::config 'feed_alert_after')
+export FEED_ALERT_NOTIFY=$(bashio::config 'feed_alert_notify')
 
 bashio::log.info "Camera Discovery starting on port ${INGRESS_PORT}"
 bashio::log.info "Ingress path: ${INGRESS_PATH}"
@@ -54,6 +57,7 @@ bashio::log.info "Config: hw_decode=${HW_DECODE} low_latency=${LOW_LATENCY} prew
 bashio::log.info "Config: global_recording_settings=${GLOBAL_RECORDING_SETTINGS} recordings_path=${RECORDINGS_PATH} motion_detect_level=${MOTION_DETECT_LEVEL} motion_clip_length=${MOTION_CLIP_LENGTH} motion_cooldown=${MOTION_COOLDOWN_SECS}s motion_padding=${MOTION_CLIP_PADDING_SECS}s motion_calibration_log=${MOTION_CALIBRATION_LOG}"
 bashio::log.info "Config: log_debug=${LOG_DEBUG} log_info=${LOG_INFO} log_warning=${LOG_WARNING} log_error=${LOG_ERROR} unrestricted_storage_browser=${UNRESTRICTED_STORAGE_BROWSER}"
 bashio::log.info "Config: storage_warning_pct=${STORAGE_WARNING_PCT} storage_full_pct=${STORAGE_FULL_PCT} storage_full_action=${STORAGE_FULL_ACTION}"
+bashio::log.info "Config: feed_alert_after=${FEED_ALERT_AFTER} feed_alert_notify=${FEED_ALERT_NOTIFY}"
 
 # 2.6.3: log the installed ffmpeg version at every start.
 #

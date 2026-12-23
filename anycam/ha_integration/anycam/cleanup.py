@@ -27,7 +27,9 @@ ISSUE_ID = "addon_removed"
 CHECK_EVERY_S = 300
 # The add-on's slug is "<repository hash>_camera_discovery" from the store,
 # "local_camera_discovery" as a local add-on. Either one counts as installed.
+# 4.7.0: and AnyCam (Beta), "<repository hash>_camera_discovery_beta".
 ADDON_SLUG = "camera_discovery"
+ADDON_SLUGS = ("camera_discovery", "camera_discovery_beta")
 FOLDER = Path(__file__).parent
 
 
@@ -40,7 +42,7 @@ def _is_hassio(hass: HomeAssistant) -> bool:
 
 
 def is_anycam_slug(slug: str) -> bool:
-    return slug == ADDON_SLUG or slug.endswith("_" + ADDON_SLUG)
+    return any(slug == s or slug.endswith("_" + s) for s in ADDON_SLUGS)
 
 
 async def addon_installed(hass: HomeAssistant) -> bool | None:

@@ -1,10 +1,11 @@
 """Constants for the AnyCam integration (AnyCam 4.4.0, D10 and D11)."""
 
 DOMAIN = "anycam"
-VERSION = "1.0.2"                       # keep equal to manifest.json
+VERSION = "1.0.3"                       # keep equal to manifest.json
 INTEGRATION_HEADER = "X-AnyCam-Integration"
 CARD_URL = "/anycam_static/anycam-card.js"
-EVENT_TYPES = ["motion_started", "recording_saved", "camera_offline"]
+# 4.7.0 (C40): feed_lost after the camera's alert time, feed_restored when its video is back
+EVENT_TYPES = ["motion_started", "recording_saved", "camera_offline", "feed_lost", "feed_restored"]
 
 
 def signal_state(entry_id: str) -> str:

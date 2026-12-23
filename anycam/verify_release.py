@@ -840,32 +840,26 @@ def _check_build_inputs() -> bool:
             fail(f"F1 pip {name}=={ver}: no CPython 3.11 manylinux wheel for both "
                  f"aarch64 and x86_64")
             good = False
-    # go2rtc: the pinned digests match the release assets. 4.6.2 (B113): the
-    # binaries are AnyCam's patched build (go2rtc/build.sh), released in this
-    # repository; go2rtc/SHA256SUMS is what build.sh printed.
-    ver = re.search(r"^ARG GO2RTC_RELEASE=(\S+)", _docker, re.MULTILINE).group(1)
-    rel = _json.loads(_get(f"https://api.github.com/repos/crystalheeler/anycam/releases/tags/{ver}"))
+    # go2rtc: the pinned digests match the release assets. 4.7.0: the official
+    # go2rtc release again (4.6.2 to 4.6.3 shipped AnyCam's patched build).
+    ver = re.search(r"^ARG GO2RTC_VERSION=(\S+)", _docker, re.MULTILINE).group(1)
+    rel = _json.loads(_get(f"https://api.github.com/repos/AlexxIT/go2rtc/releases/tags/{ver}"))
     digests = {a["name"]: (a.get("digest") or "") for a in rel["assets"]}
-    sums_file = ROOT / "go2rtc" / "SHA256SUMS"
-    sums = {}
-    if sums_file.exists():
-        for line in sums_file.read_text(encoding="utf-8").splitlines():
-            parts = line.split()
-            if len(parts) == 2:
-                sums[parts[1]] = parts[0]
     for arch in ("ARM64", "AMD64"):
         name = f"go2rtc_linux_{arch.lower()}"
         pinned = re.search(rf"^ARG GO2RTC_SHA256_{arch}=(\S+)", _docker, re.MULTILINE).group(1)
-        if digests.get(name) == f"sha256:{pinned}" and sums.get(name) == pinned:
-            ok(f"go2rtc {ver} {name} digest matches the release and go2rtc/SHA256SUMS")
+        if digests.get(name) == f"sha256:{pinned}":
+            ok(f"go2rtc {ver} {name} digest matches the release")
         else:
-            fail(f"F1 go2rtc {ver} {name} digest differs from the release or go2rtc/SHA256SUMS")
+            fail(f"F1 go2rtc {ver} {name} digest differs from the release")
             good = False
-    for need in ("build.sh", "patches/0001-mjpeg-RTPDepay-drop-fragments-until-frame-start.patch",
-                 "patches/0002-streams-lock-streams-map-in-API-handlers.patch"):
-        if not (ROOT / "go2rtc" / need).exists():
-            fail(f"F1 go2rtc/{need} is missing: the shipped go2rtc must be rebuildable")
-            good = False
+    if "github.com/AlexxIT/go2rtc/releases/download/${GO2RTC_VERSION}/" not in _docker:
+        fail("F1 the Dockerfile must download go2rtc from the official release")
+        good = False
+    if f"go2rtc {ver}" not in (ROOT / "www" / "video-rtc.js").read_text(encoding="utf-8").split("*/")[0] \
+            and f"/{ver}/www/video-rtc.js" not in (ROOT / "www" / "video-rtc.js").read_text(encoding="utf-8"):
+        fail(f"F1 www/video-rtc.js is not the player of go2rtc {ver}")
+        good = False
     # base image: the multi-arch index has both platforms
     base = re.search(r"^ARG BUILD_FROM=(\S+)", _docker, re.MULTILINE)
     if not base:

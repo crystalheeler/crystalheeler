@@ -1,4 +1,4 @@
-"""D11: motion started, recording saved and camera offline, as events for automations."""
+"""D11: motion started, recording saved, camera offline, feed lost and back (4.7.0), as events."""
 from __future__ import annotations
 
 from homeassistant.components.event import EventEntity

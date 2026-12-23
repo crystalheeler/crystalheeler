@@ -118,6 +118,7 @@ import anycam_disk
 from anycam_disk import disk_loop, disk_recording_allowed, disk_status
 import anycam_ha                                              # 4.4.0 (D10, D11)
 from anycam_ha import ha_event
+import anycam_feed                                            # 4.7.0 (C39, C40, C41)
 
 log = logging.getLogger("anycam")
 logging.basicConfig(
@@ -284,7 +285,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.6.3"  # must match config.yaml
+CURRENT_VERSION = "4.7.0"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -345,6 +346,11 @@ CFG_STORAGE_WARN         = _env_int("STORAGE_WARNING_PCT", 50, 1, 99)
 CFG_STORAGE_FULL         = _env_int("STORAGE_FULL_PCT", 75, 1, 99)
 CFG_STORAGE_ACTION       = ("stop" if os.environ.get("STORAGE_FULL_ACTION", "overwrite").lower() == "stop"
                             else "overwrite")
+# 4.7.0 (C40, CrystalHeeler, 2026-12-17): a Home Assistant notification when a
+# feed sends no video for this long (off, or 5s to 24h; each camera can choose
+# its own in its cog menu), also sent to these notify services (mobile_app_x).
+CFG_FEED_ALERT           = os.environ.get("FEED_ALERT_AFTER", "1min").strip().lower()
+CFG_FEED_NOTIFY          = os.environ.get("FEED_ALERT_NOTIFY", "").strip()
 
 MEDIA_DIR = Path(CFG_RECORDINGS)
 
@@ -1846,6 +1852,7 @@ def make_app() -> web.Application:
     app.on_shutdown.append(_on_shutdown)
     app.router.add_get(   "/",                                    handle_index)
     anycam_ha.add_routes(app)                                     # 4.4.0 (D10, D11)
+    anycam_feed.add_feed_routes(app)                                   # 4.7.0 (C39, C40, C41)
     app.router.add_get(   "/api/cameras",                         api_cameras)
     app.router.add_get(   "/api/scan/status",                     api_scan_status)
     app.router.add_post(  "/api/scan",                            api_scan)
@@ -2407,6 +2414,8 @@ async def main() -> None:
     asyncio.create_task(disk_loop())
     # 4.4.0 (D10, D11): the Home Assistant integration, discovery and its state push
     asyncio.create_task(anycam_ha.ha_start())
+    # 4.7.0 (C39, C40): each feed's light, and the feed-lost alerts
+    asyncio.create_task(anycam_feed.feed_loop())
 
     # ── Graceful shutdown plumbing ────────────────────────────────────────────
     # _STOP_EVENT is set by SIGTERM/SIGINT handlers below. main() blocks on it,
@@ -2477,7 +2486,7 @@ async def main() -> None:
 
 
 # 3.0.0-rc1.1: give the other modules the names they take from this file.
-anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha)
+anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed)
 
 if __name__ == "__main__":
     asyncio.run(main())

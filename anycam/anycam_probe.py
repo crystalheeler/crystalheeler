@@ -2559,6 +2559,66 @@ def onvif_get_profiles(onvif_url: str, username: str, password: str) -> list[dic
     return _onvif_parse_profiles(xml)
 
 
+def onvif_get_encoders(onvif_url: str, username: str, password: str) -> tuple[list[dict], str]:
+    """4.7.0-rc6 (C43): the camera's ONVIF video encoder settings, read only.
+
+    Returns (encoders, error). Each encoder: name, token, encoding, width,
+    height, fps (FrameRateLimit), interval (EncodingInterval), bitrate (kbit/s),
+    gov (GovLength: pictures from one I-frame to the next), profile.
+    """
+    xml = _onvif_soap(onvif_url, "<trt:GetVideoEncoderConfigurations/>", username, password)
+    if not xml:
+        return [], "the camera did not answer"
+    if "Fault" in xml and "Configurations" not in xml:
+        m = re.search(r"<[\w:]*Text[^>]*>([^<]+)<", xml)
+        return [], (m.group(1).strip() if m else "the camera refused the request")
+    return _onvif_parse_encoders(xml), ""
+
+
+def _onvif_parse_encoders(xml: str) -> list[dict]:
+    """The video encoder configurations in a GetVideoEncoderConfigurations answer."""
+    out = []
+    for m in re.finditer(r"<(?:\w+:)?Configurations\b([^>]*)>(.*?)</(?:\w+:)?Configurations>", xml, re.S):
+        attrs, body = m.group(1), m.group(2)
+
+        def tag(name: str, text: str = body) -> str:
+            t = re.search(rf"<(?:\w+:)?{name}\b[^>]*>([^<]*)<", text)
+            return t.group(1).strip() if t else ""
+
+        def num(v: str) -> int | None:
+            try:
+                return int(float(v))
+            except ValueError:
+                return None
+        tok = re.search(r'token="([^"]*)"', attrs)
+        gov = tag("GovLength")
+        if not gov:                      # Media2 puts it in the GovLength attribute
+            g = re.search(r'GovLength="(\d+)"', attrs)
+            gov = g.group(1) if g else ""
+        prof = re.search(r'Profile="([^"]*)"', attrs)
+        out.append({
+            "name": tag("Name"), "token": tok.group(1) if tok else "",
+            "encoding": tag("Encoding") or (re.search(r'Encoding="([^"]*)"', attrs) or [None, ""])[1],
+            "width": num(tag("Width")), "height": num(tag("Height")),
+            "fps": num(tag("FrameRateLimit")), "interval": num(tag("EncodingInterval")),
+            "bitrate": num(tag("BitrateLimit")), "gov": num(gov),
+            "profile": tag("H264Profile") or tag("H265Profile") or (prof.group(1) if prof else ""),
+        })
+    return out
+
+
+def onvif_encoder_text(e: dict) -> str:
+    """One line for the log and the page: what the camera says it sends."""
+    size = f"{e.get('width')}x{e.get('height')}" if e.get("width") else "?"
+    fps, gov = e.get("fps"), e.get("gov")
+    every = (f", I-frame every {gov} pictures (= {gov / fps:.1f} s at {fps} fps)"
+             if gov and fps else (f", I-frame every {gov} pictures" if gov else ""))
+    return (f"{e.get('name') or e.get('token') or 'encoder'}: {e.get('encoding') or '?'} {size}, "
+            f"frame rate limit {fps if fps is not None else '?'}, encoding interval "
+            f"{e.get('interval') if e.get('interval') is not None else '?'}, "
+            f"bitrate {e.get('bitrate') if e.get('bitrate') is not None else '?'} kbit/s{every}")
+
+
 def _onvif_parse_profiles(xml: str) -> list[dict]:
     """The profiles in a GetProfiles answer (token, name, resolution, codecs)."""
     profiles = []
