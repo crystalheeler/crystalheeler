@@ -1,6 +1,6 @@
 name: "AnyCam"
 description: "Scans the local network for IP cameras (RTSP, ONVIF, MJPEG, HLS, RTMP, WebRTC, WS-RTSP) and displays live feeds in a card grid."
-version: "4.7.0"
+version: "4.7.1"
 slug: "camera_discovery"
 init: false
 host_network: true
@@ -8,49 +8,61 @@ arch:
   - aarch64
   - amd64
 
+# 4.7.1: each group is a section of the Configuration tab, shown in the
+# order of schema. run.sh moves the settings of 4.7.0 and older over.
 options:
-  hw_decode: false
-  low_latency: false
-  prewarm: true
-  global_recording_settings: false
-  recordings_path: "/media/anycam"
-  motion_detect_level: 63
-  motion_clip_length: "30s"
-  motion_cooldown_secs: 5
-  motion_clip_padding_secs: 3
-  motion_calibration_log: false
-  unrestricted_storage_browser: false
-  storage_warning_pct: 50
-  storage_full_pct: 75
-  storage_full_action: overwrite
-  feed_alert_after: "1min"
-  feed_alert_notify: ""
-  log_debug: false
-  log_info: true
-  log_warning: true
-  log_error: true
+  storage:
+    storage_warning_pct: 50
+    storage_full_pct: 75
+    storage_full_action: overwrite
+    unrestricted_storage_browser: false
+  feed_lost_alert:
+    feed_alert_after: "1min"
+    feed_alert_push: false
+  live_video:
+    prewarm: true
+    hw_decode: false
+    low_latency: false
+  log_config:
+    log_debug: false
+    log_info: true
+    log_warning: true
+    log_error: true
+    motion_calibration_log: false
+  global_recording:
+    global_recording_settings: false
+    recordings_path: "/media/anycam"
+    motion_detect_level: 63
+    motion_clip_length: "30s"
+    motion_cooldown_secs: 5
+    motion_clip_padding_secs: 3
 
 schema:
-  hw_decode: bool
-  low_latency: bool
-  prewarm: bool
-  global_recording_settings: bool
-  recordings_path: str
-  motion_detect_level: "int(1,100)"
-  motion_clip_length: "list(10s|20s|30s|1min|2min|5min)"
-  motion_cooldown_secs: "int(1,300)"
-  motion_clip_padding_secs: "int(0,30)"
-  motion_calibration_log: bool
-  unrestricted_storage_browser: bool
-  storage_warning_pct: "int(1,99)"
-  storage_full_pct: "int(1,99)"
-  storage_full_action: "list(overwrite|stop)"
-  feed_alert_after: "list(off|5s|10s|15s|30s|1min|2min|5min|10min|15min|30min|1h|2h|6h|12h|24h)"
-  feed_alert_notify: "str?"
-  log_debug: bool
-  log_info: bool
-  log_warning: bool
-  log_error: bool
+  storage:
+    storage_warning_pct: "int(1,99)"
+    storage_full_pct: "int(1,99)"
+    storage_full_action: "list(overwrite|stop)"
+    unrestricted_storage_browser: bool
+  feed_lost_alert:
+    feed_alert_after: "list(off|5s|10s|15s|30s|1min|2min|5min|10min|15min|30min|1h|2h|6h|12h|24h)"
+    feed_alert_push: bool
+  live_video:
+    prewarm: bool
+    hw_decode: bool
+    low_latency: bool
+  log_config:
+    log_debug: bool
+    log_info: bool
+    log_warning: bool
+    log_error: bool
+    motion_calibration_log: bool
+  global_recording:
+    global_recording_settings: bool
+    recordings_path: str
+    motion_detect_level: "int(1,100)"
+    motion_clip_length: "list(10s|20s|30s|1min|2min|5min)"
+    motion_cooldown_secs: "int(1,300)"
+    motion_clip_padding_secs: "int(0,30)"
 
 map:
   - type: media

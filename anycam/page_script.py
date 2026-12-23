@@ -987,9 +987,9 @@ async function _csFeedLoad(camId) {
   if (camId !== _csCamId || !d || !d.choices) return;
   sel.innerHTML = d.choices.map(c => '<option value="' + esc(c.value) + '">' + esc(c.label) + '</option>').join('');
   sel.value = d.alert;
-  document.getElementById('cs-feed-notify').textContent = (d.notify && d.notify.length)
-    ? 'Also sent to: ' + d.notify.map(n => 'notify.' + n).join(', ') + '.'
-    : 'Sent as a Home Assistant notification. To reach a phone too, add its notify service in the Configuration tab (Feed Lost Alert Notify Services).';
+  document.getElementById('cs-feed-notify').textContent = d.push
+    ? 'Also sent as a push notification to every phone and tablet with the Home Assistant app.'
+    : 'To get it on your phone too, turn on Push Notifications under Feed Lost Alert in the Configuration tab.';
 }
 async function csFeedSave() {
   const camId = _csCamId, sel = document.getElementById('cs-feed');

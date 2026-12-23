@@ -1,3 +1,25 @@
+## 4.7.1
+
+The Configuration tab is in clear sections, with a push switch for the feed lost alert and much shorter descriptions.
+
+### Added
+
+- **Push Notifications switch for the feed lost alert.** Turn it on, and the alert also goes to every phone and tablet with the Home Assistant app that is signed in to that Home Assistant. A new phone is found by itself. It is off by default. It takes the place of Feed Lost Alert Notify Services, a box that wanted the names of Home Assistant services. If that box had anything in it, the switch comes on.
+
+### Changed
+
+- **The Configuration tab has five sections:** Storage, Feed Lost Alert, Live Video, Log Config and Global Recording. Click a section to open it. Motion Calibration Log is now in Log Config.
+- **Every description is at least half as long.**
+- **Your settings carry over.** AnyCam moves them into the new sections the first time 4.7.1 starts, and the log says so. If you go back to an earlier version, set them again there.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Each keeps its own cameras and settings.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.7.0
 
 Every camera shows a health light, Home Assistant warns when a feed is lost, and Enhanced View shows the camera's keyframe interval. AnyCam now runs the official go2rtc 1.11.0. This release gathers 4.7.0-rc1 to 4.7.0-rc7 from the AnyCam (Beta) add-on.

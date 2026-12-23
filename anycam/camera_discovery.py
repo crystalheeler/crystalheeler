@@ -285,7 +285,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.7.0"  # must match config.yaml
+CURRENT_VERSION = "4.7.1"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -348,9 +348,10 @@ CFG_STORAGE_ACTION       = ("stop" if os.environ.get("STORAGE_FULL_ACTION", "ove
                             else "overwrite")
 # 4.7.0 (C40, CrystalHeeler, 2026-12-17): a Home Assistant notification when a
 # feed sends no video for this long (off, or 5s to 24h; each camera can choose
-# its own in its cog menu), also sent to these notify services (mobile_app_x).
+# its own in its cog menu). 4.7.1: push also sends it to every phone and tablet
+# with the Home Assistant app.
 CFG_FEED_ALERT           = os.environ.get("FEED_ALERT_AFTER", "1min").strip().lower()
-CFG_FEED_NOTIFY          = os.environ.get("FEED_ALERT_NOTIFY", "").strip()
+CFG_FEED_PUSH            = os.environ.get("FEED_ALERT_PUSH", "false").lower() == "true"
 
 MEDIA_DIR = Path(CFG_RECORDINGS)
 

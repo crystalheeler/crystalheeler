@@ -19,33 +19,55 @@ export INGRESS_PORT=8099
 # bashio::config returns "true"/"false" for bool options, which is what the
 # Python's `.lower() == "true"` check expects.
 
+# 4.7.1: the Configuration tab has sections, so each setting moved into a group
+# (storage_full_pct is now storage.storage_full_pct). The Supervisor keeps the
+# settings saved by 4.7.0 and older beside the new groups until they are saved
+# again, so they are moved over once, here, before the first bashio::config.
+# A phone in the old notify-services box turns the new push switch on.
+MOVE_SETTINGS='
+  . as $old
+  | with_entries(select(.value | type == "object"))
+  | map_values(with_entries(.key as $k | if $old | has($k) then .value = $old[$k] else . end))
+  | if ($old.feed_alert_notify // "") != "" then .feed_lost_alert.feed_alert_push = true else . end'
+if SAVED=$(bashio::app.options) \
+    && jq -e 'any(.[]; type != "object")' <<< "${SAVED}" > /dev/null \
+    && MOVED=$(jq -c "${MOVE_SETTINGS}" <<< "${SAVED}"); then
+    if bashio::app.options self "${MOVED}"; then
+        bashio::log.info "Config: settings of the earlier version moved into the new sections"
+    else
+        # Use them for this run; the move is tried again at the next start.
+        bashio::log.warning "Config: could not save the moved settings; trying again at the next start"
+        bashio::cache.set "addons.self.options.config" "${MOVED}"
+    fi
+fi
+
 # Boolean toggles
-export HW_DECODE=$(bashio::config 'hw_decode')
-export LOW_LATENCY=$(bashio::config 'low_latency')
-export PREWARM=$(bashio::config 'prewarm')
-export UNRESTRICTED_STORAGE_BROWSER=$(bashio::config 'unrestricted_storage_browser')
+export HW_DECODE=$(bashio::config 'live_video.hw_decode')
+export LOW_LATENCY=$(bashio::config 'live_video.low_latency')
+export PREWARM=$(bashio::config 'live_video.prewarm')
+export UNRESTRICTED_STORAGE_BROWSER=$(bashio::config 'storage.unrestricted_storage_browser')
 
 # Log-level toggles
-export LOG_DEBUG=$(bashio::config 'log_debug')
-export LOG_INFO=$(bashio::config 'log_info')
-export LOG_WARNING=$(bashio::config 'log_warning')
-export LOG_ERROR=$(bashio::config 'log_error')
+export LOG_DEBUG=$(bashio::config 'log_config.log_debug')
+export LOG_INFO=$(bashio::config 'log_config.log_info')
+export LOG_WARNING=$(bashio::config 'log_config.log_warning')
+export LOG_ERROR=$(bashio::config 'log_config.log_error')
 
 # String / int options
-export GLOBAL_RECORDING_SETTINGS=$(bashio::config 'global_recording_settings')
-export RECORDINGS_PATH=$(bashio::config 'recordings_path')
-export MOTION_DETECT_LEVEL=$(bashio::config 'motion_detect_level')
-export MOTION_CLIP_LENGTH=$(bashio::config 'motion_clip_length')
-export MOTION_COOLDOWN_SECS=$(bashio::config 'motion_cooldown_secs')
-export MOTION_CLIP_PADDING_SECS=$(bashio::config 'motion_clip_padding_secs')
-export MOTION_CALIBRATION_LOG=$(bashio::config 'motion_calibration_log')
+export GLOBAL_RECORDING_SETTINGS=$(bashio::config 'global_recording.global_recording_settings')
+export RECORDINGS_PATH=$(bashio::config 'global_recording.recordings_path')
+export MOTION_DETECT_LEVEL=$(bashio::config 'global_recording.motion_detect_level')
+export MOTION_CLIP_LENGTH=$(bashio::config 'global_recording.motion_clip_length')
+export MOTION_COOLDOWN_SECS=$(bashio::config 'global_recording.motion_cooldown_secs')
+export MOTION_CLIP_PADDING_SECS=$(bashio::config 'global_recording.motion_clip_padding_secs')
+export MOTION_CALIBRATION_LOG=$(bashio::config 'log_config.motion_calibration_log')
 # C37: the storage warning, and Overwrite or Stop at the full limit
-export STORAGE_WARNING_PCT=$(bashio::config 'storage_warning_pct')
-export STORAGE_FULL_PCT=$(bashio::config 'storage_full_pct')
-export STORAGE_FULL_ACTION=$(bashio::config 'storage_full_action')
+export STORAGE_WARNING_PCT=$(bashio::config 'storage.storage_warning_pct')
+export STORAGE_FULL_PCT=$(bashio::config 'storage.storage_full_pct')
+export STORAGE_FULL_ACTION=$(bashio::config 'storage.storage_full_action')
 # 4.7.0 (C40): the feed-lost alert
-export FEED_ALERT_AFTER=$(bashio::config 'feed_alert_after')
-export FEED_ALERT_NOTIFY=$(bashio::config 'feed_alert_notify')
+export FEED_ALERT_AFTER=$(bashio::config 'feed_lost_alert.feed_alert_after')
+export FEED_ALERT_PUSH=$(bashio::config 'feed_lost_alert.feed_alert_push')
 
 bashio::log.info "Camera Discovery starting on port ${INGRESS_PORT}"
 bashio::log.info "Ingress path: ${INGRESS_PATH}"
@@ -57,7 +79,7 @@ bashio::log.info "Config: hw_decode=${HW_DECODE} low_latency=${LOW_LATENCY} prew
 bashio::log.info "Config: global_recording_settings=${GLOBAL_RECORDING_SETTINGS} recordings_path=${RECORDINGS_PATH} motion_detect_level=${MOTION_DETECT_LEVEL} motion_clip_length=${MOTION_CLIP_LENGTH} motion_cooldown=${MOTION_COOLDOWN_SECS}s motion_padding=${MOTION_CLIP_PADDING_SECS}s motion_calibration_log=${MOTION_CALIBRATION_LOG}"
 bashio::log.info "Config: log_debug=${LOG_DEBUG} log_info=${LOG_INFO} log_warning=${LOG_WARNING} log_error=${LOG_ERROR} unrestricted_storage_browser=${UNRESTRICTED_STORAGE_BROWSER}"
 bashio::log.info "Config: storage_warning_pct=${STORAGE_WARNING_PCT} storage_full_pct=${STORAGE_FULL_PCT} storage_full_action=${STORAGE_FULL_ACTION}"
-bashio::log.info "Config: feed_alert_after=${FEED_ALERT_AFTER} feed_alert_notify=${FEED_ALERT_NOTIFY}"
+bashio::log.info "Config: feed_alert_after=${FEED_ALERT_AFTER} feed_alert_push=${FEED_ALERT_PUSH}"
 
 # 2.6.3: log the installed ffmpeg version at every start.
 #

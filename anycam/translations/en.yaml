@@ -1,153 +1,76 @@
 configuration:
-  hw_decode:
-    name: Hardware Decode
-    description: >-
-      Default OFF. Enables hardware-accelerated video decoding. At startup
-      AnyCam probes for available decoders (hevc_v4l2m2m / h264_v4l2m2m on
-      Pi 4/5, hevc_vaapi / h264_vaapi on Intel/AMD) and uses the best one
-      available for each stream's codec. Pi 4/5 hardware HEVC requires
-      dtoverlay=rpivid-v4l2 in /boot/firmware/config.txt and a reboot.
-  low_latency:
-    name: Low Latency Probe
-    description: >-
-      Default OFF. AnyCam always passes -fflags +nobuffer and -flags
-      low_delay to ffmpeg, which is safe on every camera. This option adds
-      three further flags that cut the time before the first frame:
-      -probesize 32, -analyzeduration 0 and -reorder_queue_size 1. They
-      carry real risk. A small probe size can stop ffmpeg identifying the
-      codec on cameras that describe themselves slowly, and a 1-packet
-      reorder queue removes the RTSP jitter buffer, which trades picture
-      artifacts for latency on a lossy link. Turn this ON to test, and
-      turn it OFF again if any camera fails to start or shows new
-      artifacts.
-  prewarm:
-    name: Pre-warm Live Streams
-    description: >-
-      Default ON. Keeps each camera's main stream and card stream connected
-      in the background, so a card or Enhanced View opens without first
-      connecting to the camera. Each camera then holds one or two
-      connections all the time. Cameras that limit how often they can be
-      opened (the Hipcam family, such as Microseven) are reconnected no
-      faster than their limit allows. A stream that sends no video for
-      about a minute is let go and tried again 10 minutes later. Turn this
-      OFF if a camera or recorder objects to the extra connections.
-  global_recording_settings:
-    name: Use Global Recording Settings
-    description: >-
-      Default OFF. Each camera has its own recording settings, set from the
-      cog on its card. Turn this ON to use the five Global settings below
-      for every camera instead; they override each camera's own settings.
-      While this is OFF, the five settings below are ignored.
-  recordings_path:
-    name: Global Recordings Path
-    description: >-
-      Used only when Use Global Recording Settings is ON. Folder for
-      motion recordings, under /media; each camera gets a sub-folder named
-      after it. Default /media/anycam. A Samba or NFS share added in Home
-      Assistant (Settings, System, Storage, Add network storage, usage
-      Media) appears under /media/NAME. This folder is also where the
-      Storage tab opens.
-  motion_detect_level:
-    name: Global Motion Sensitivity
-    description: >-
-      Used only when Use Global Recording Settings is ON. 1 is least
-      sensitive, 100 is most sensitive. Default 63. Each camera's cog menu
-      has the same setting as a slider, with a live reading of how strongly
-      recent movement registered.
-  motion_clip_length:
-    name: Global Recording Length
-    description: >-
-      Used only when Use Global Recording Settings is ON. While motion
-      continues, start a new file this often; an event shorter than this
-      is one file, named motion_DATE_TIME.mp4. A longer event is split into
-      motion_DATE_TIME_part01.mp4, part02 and so on. Lengths are
-      approximate, because a file can only end on a keyframe. Default 30s.
-  motion_cooldown_secs:
-    name: Global Motion Cooldown (seconds)
-    description: >-
-      Used only when Use Global Recording Settings is ON. Seconds with no
-      motion before recording stops. Default 5.
-  motion_clip_padding_secs:
-    name: Global Recording Tail (seconds)
-    description: >-
-      Used only when Use Global Recording Settings is ON. Extra seconds
-      recorded after the cooldown ends. Default 3.
-  motion_calibration_log:
-    name: Motion Calibration Log
-    description: >-
-      Default OFF. For setting each zone's sensitivity. While ON, the add-on
-      log gets one line for each movement in each zone (or in the whole
-      picture when a camera has no zones), written when the movement ends:
-      the date and time it started, how long it lasted, its peak change, the
-      zone's threshold, and what happened (recorded, with the file name, or
-      why not). A movement counts from a quarter of the threshold, so near
-      misses show too. At most 20 lines per camera per minute.
-  unrestricted_storage_browser:
-    name: Unrestricted Storage Browser
-    description: >-
-      Default OFF. When OFF, the Storage tab shows only the recordings
-      folder. When ON, it can browse the whole file system the add-on can
-      see. Turn it on only when you need to find files elsewhere.
-  storage_warning_pct:
-    name: Storage Warning (% full)
-    description: >-
-      Default 50. When the disk that holds the recordings is this full,
-      AnyCam shows a notification in Home Assistant. The notification goes
-      away when the use falls 5 points below this limit. Keep it below the
-      Storage Full limit.
-  storage_full_pct:
-    name: Storage Full (% full)
-    description: >-
-      Default 75. At this use of the disk that holds the recordings, AnyCam
-      does what Storage Full Action says. The percentage is of the whole
-      disk, which on Home Assistant OS also holds Home Assistant and its
-      backups.
-  storage_full_action:
-    name: Storage Full Action
-    description: >-
-      Default overwrite. Overwrite deletes the oldest recordings until the
-      disk is 5 points below the Storage Full limit; it never deletes the
-      settings copies or a recording that waits for Remote Storage. Stop
-      makes no new recordings until the use falls below the limit; live
-      view and motion detection go on. Both show a notification.
-  feed_alert_after:
-    name: Feed Lost Alert After
-    description: >-
-      Default 1min. When a camera sends no video for this long, AnyCam
-      shows a notification in Home Assistant, and another when the video is
-      back. Off sends none. Each camera can choose its own time, or Off, in
-      its cog menu; there "As in the Configuration tab" uses this one.
-      Times under 30s can report a camera's normal reconnects. AnyCam
-      watches the cameras that pre-warm keeps connected (RTSP cameras), so
-      Pre-warm Live Streams must be ON.
-  feed_alert_notify:
-    name: Feed Lost Alert Notify Services
-    description: >-
-      Optional. Also send the feed-lost and video-back messages to these
-      notify services, separated by commas, such as
-      mobile_app_my_phone (Settings, Developer tools, Actions lists them as
-      notify.mobile_app_...). Empty: the Home Assistant notification only.
-  log_debug:
-    name: Log Debug
-    description: >-
-      Default OFF. Most detailed: every probe attempt, snapshot frame and
-      motion comparison. It fills Home Assistant's log in hours, so turn it
-      on only while you look for a problem. The Diagnostics switch on the
-      Storage tab turns it on for 24 hours without a restart.
-  log_info:
-    name: Log Info
-    description: >-
-      Standard detail (recommended on). Shows camera discovery results,
-      credential attempts, stream URLs found, snap loop start/stop, and
-      all major state changes. Good balance of visibility and volume.
-  log_warning:
-    name: Log Warning
-    description: >-
-      Somewhat detailed. Shows recoverable issues — auth failures, snap
-      loop errors, probe timeouts, ffmpeg restarts, and anything AnyCam
-      is working around automatically. Recommended on at all times.
-  log_error:
-    name: Log Error
-    description: >-
-      Least detailed. Shows only fatal or unrecoverable errors that
-      require attention. Always leave this on.
+  storage:
+    name: Storage
+    fields:
+      storage_warning_pct:
+        name: Storage Warning (% full)
+        description: "Sends a Home Assistant notification when the recordings disk is this full."
+      storage_full_pct:
+        name: Storage Full (% full)
+        description: "At this level, AnyCam does the Storage Full Action. Counts the whole disk."
+      storage_full_action:
+        name: Storage Full Action
+        description: "Overwrite deletes the oldest recordings. Stop makes no new ones until there is space."
+      unrestricted_storage_browser:
+        name: Unrestricted Storage Browser
+        description: "Lets the Storage tab browse every folder, not only recordings."
+  feed_lost_alert:
+    name: Feed Lost Alert
+    fields:
+      feed_alert_after:
+        name: Alert After
+        description: "Sends a Home Assistant notification when a camera has no video for this long. Each camera's cog menu can override it. Needs Pre-warm Live Streams."
+      feed_alert_push:
+        name: Push Notifications
+        description: "Also sends the alert to every phone and tablet with the Home Assistant app."
+  live_video:
+    name: Live Video
+    fields:
+      prewarm:
+        name: Pre-warm Live Streams
+        description: "Keeps cameras connected so live video opens faster. Turn off if a camera or recorder objects to the extra connections."
+      hw_decode:
+        name: Hardware Decode
+        description: "Uses the graphics hardware to decode video. A Pi needs dtoverlay=rpivid-v4l2 in config.txt."
+      low_latency:
+        name: Low Latency Probe
+        description: "Shows the first picture sooner. Turn off if a camera fails to start or its picture breaks up."
+  log_config:
+    name: Log Config
+    fields:
+      log_debug:
+        name: Log Debug
+        description: "Everything. Fills the log in hours, so use it only to find a problem."
+      log_info:
+        name: Log Info
+        description: "Normal detail: cameras found, logins, starts and stops."
+      log_warning:
+        name: Log Warning
+        description: "Problems AnyCam works around by itself."
+      log_error:
+        name: Log Error
+        description: "Serious errors. Leave on."
+      motion_calibration_log:
+        name: Motion Calibration Log
+        description: "Logs each movement: its zone, strength, and whether it was recorded. For setting zone sensitivity."
+  global_recording:
+    name: Global Recording
+    fields:
+      global_recording_settings:
+        name: Use Global Recording Settings
+        description: "Uses the settings below for every camera, in place of each camera's own."
+      recordings_path:
+        name: Global Recordings Path
+        description: "Folder for recordings, under /media. Network storage appears as /media/NAME."
+      motion_detect_level:
+        name: Global Motion Sensitivity
+        description: "1 is least sensitive, 100 is most."
+      motion_clip_length:
+        name: Global Recording Length
+        description: "Starts a new file this often while motion continues."
+      motion_cooldown_secs:
+        name: Global Motion Cooldown (seconds)
+        description: "Recording stops after this long without motion."
+      motion_clip_padding_secs:
+        name: Global Recording Tail (seconds)
+        description: "Extra recording time after the cooldown."
