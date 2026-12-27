@@ -1,3 +1,26 @@
+## 4.7.2
+
+Enhanced View returns to live video by itself after an interruption.
+
+### Fixed
+
+- **Enhanced View no longer stays on snapshots.** When live video could not start, for example just after go2rtc restarted or while the camera was slow to answer, Enhanced View showed snapshots until you closed it and opened it again. Now it keeps trying behind the snapshots, after 5, 10, 20 and 30 seconds and then once a minute, and changes to live video at the first picture. The info bar says "trying live video again" meanwhile, and a short message says when live video is back.
+- **Video that stops while you watch.** With no new picture for 20 seconds, Enhanced View now shows snapshots and starts over. Before, it could wait forever on a frozen picture.
+- **A camera that was away for a moment kept no live video until the page was reloaded.** Its errors were taken for a video format the browser cannot play. This also applied to cards.
+- **High and Low no longer take turns** several times a second when a camera with two streams is away.
+
+### Changed
+
+- **The log** says when Enhanced View shows snapshots, keeps trying, stays on snapshots, or is back on live video, and why. It no longer names the classic view, which 4.6.0 removed.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Each keeps its own cameras and settings.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.7.1
 
 The Configuration tab is in clear sections, with a push switch for the feed lost alert and much shorter descriptions.
