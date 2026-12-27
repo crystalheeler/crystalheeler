@@ -103,12 +103,19 @@ def _go2rtc_webrtc_conf(ips: list[str] | None) -> dict:
     No STUN server: go2rtc's default asks public servers (Cloudflare,
     Google) for the Pi's public address and offers it, and the video then
     went over the internet (B92). The viewer gets only the Pi's own private
-    addresses. go2rtc hides 172.16.0.0/12 as Docker; an address list
-    replaces that rule (B93). With no list, go2rtc picks the addresses.
+    addresses (B93). With no list, go2rtc picks the addresses.
+
+    4.7.3 (B95): go2rtc listens on every listed address, but it never tells
+    the viewer about one in 172.16.0.0/12, which it takes for Docker
+    (FilterCandidate, go2rtc 1.11.0). It sends "candidates" without that
+    check, so those addresses, a VPN's for example, go there too.
     """
     conf: dict = {"listen": f":{GO2RTC_WEBRTC_PORT}", "ice_servers": []}
     if ips:
         conf["filters"] = {"ips": list(ips)}
+        hidden = [ip for ip in ips if anycam_net.is_hidden_by_go2rtc(ip)]
+        if hidden:
+            conf["candidates"] = [f"{ip}:{GO2RTC_WEBRTC_PORT}" for ip in hidden]
     return conf
 
 

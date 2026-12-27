@@ -252,7 +252,9 @@ CONTRACTS = {
                               '"ffmpeg": {"bin": GO2RTC_FFMPEG_BIN}',
                               '"webrtc": _go2rtc_webrtc_conf(ips)'],
     # 4.2.0 (B92, B93): no STUN server; WebRTC offers only the add-on's private addresses.
-    "_go2rtc_webrtc_conf":   ['"ice_servers": []', '{"ips": list(ips)}'],
+    # 4.7.3 (B95): the ones go2rtc hides are named as candidates.
+    "_go2rtc_webrtc_conf":   ['"ice_servers": []', '{"ips": list(ips)}',
+                              "is_hidden_by_go2rtc(ip)", 'conf["candidates"]'],
     # Inline config: a file path would let go2rtc write camera passwords to disk.
     "_go2rtc_supervisor":    ['"-config", _go2rtc_config(ips)',
                               "anycam_net.own_private_addresses", "_go2rtc_addr_watch(proc, ips)"],

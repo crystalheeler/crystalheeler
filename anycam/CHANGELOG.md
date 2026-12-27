@@ -1,3 +1,19 @@
+## 4.7.3
+
+Live video also works directly over a VPN whose addresses start with 172.16 to 172.31.
+
+### Fixed
+
+- **Live video over a VPN such as ZeroTier.** go2rtc takes every address from 172.16.0.0 to 172.31.255.255 for a Docker address and did not tell the viewer about it. If your VPN uses that range, live video could not take its fastest path (WebRTC) and came through Home Assistant instead, slower to start and many seconds behind. AnyCam now names those addresses to go2rtc, so a phone away from home gets the home address and the VPN address. Docker's and Home Assistant's internal addresses and public addresses are still never offered, and no port needs to be opened on your router.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Each keeps its own cameras and settings.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.7.2
 
 Enhanced View returns to live video by itself after an interruption.

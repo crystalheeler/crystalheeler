@@ -5,7 +5,7 @@ Read from the network interfaces with `ip -j addr`; nothing is sent.
 go2rtc offers these addresses to a viewer for WebRTC. go2rtc hides every
 address from 172.16.0.0 to 172.31.255.255 as a Docker address, and home
 networks and VPNs use that range too, so AnyCam gives go2rtc the list itself
-(B93). Only private addresses go on it: the video then uses only the routes
+(B93) and names the hidden ones a second time (4.7.3, B95). Only private addresses go on it: the video then uses only the routes
 the network gives, never a public address (B92, CrystalHeeler, 2026-10-30).
 """
 
@@ -25,6 +25,8 @@ _INTERNAL_NETS = (ipaddress.ip_network("172.30.32.0/23"),
                   ipaddress.ip_network("172.30.232.0/23"))
 # Shared address space (RFC 6598): carrier and VPN networks; Python does not call it private.
 _SHARED_NET = ipaddress.ip_network("100.64.0.0/10")
+# go2rtc takes this whole range for Docker and does not offer it (4.7.3, B95).
+_GO2RTC_HIDDEN_NET = ipaddress.ip_network("172.16.0.0/12")
 
 ADDR_MAX_AGE_S = 30.0
 _CACHE: dict = {"t": 0.0, "pairs": []}
@@ -72,6 +74,15 @@ def is_private_address(addr: str) -> bool:
     if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
         return False
     return ip.is_private or (ip.version == 4 and ip in _SHARED_NET)
+
+
+def is_hidden_by_go2rtc(addr: str) -> bool:
+    """True for an address go2rtc keeps from the viewer unless it is named (B95)."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return ip.version == 4 and ip in _GO2RTC_HIDDEN_NET
 
 
 def private_addresses(pairs: list[tuple[str, str]]) -> list[str]:
