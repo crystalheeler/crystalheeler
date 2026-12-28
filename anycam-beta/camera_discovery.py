@@ -120,7 +120,7 @@ from anycam_disk import disk_loop, disk_recording_allowed, disk_status
 import anycam_ha                                              # 4.4.0 (D10, D11)
 from anycam_ha import ha_event
 import anycam_labels                                          # 5.0.0 (C45)
-from anycam_labels import label_loop, labels_load, labels_recording_saved
+from anycam_labels import label_loop, labels_motion, labels_recording_saved
 import anycam_feed                                            # 4.7.0 (C39, C40, C41)
 
 log = logging.getLogger("anycam")
@@ -288,7 +288,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "5.0.0-rc2"  # must match config.yaml
+CURRENT_VERSION = "5.0.0-rc4"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -355,9 +355,10 @@ CFG_STORAGE_ACTION       = ("stop" if os.environ.get("STORAGE_FULL_ACTION", "ove
 # with the Home Assistant app.
 CFG_FEED_ALERT           = os.environ.get("FEED_ALERT_AFTER", "1min").strip().lower()
 CFG_FEED_PUSH            = os.environ.get("FEED_ALERT_PUSH", "false").lower() == "true"
-# 5.0.0 (C45, CrystalHeeler, 2026-12-28): Person, Animal and Vehicle labels in
-# the names of finished recordings (anycam_labels.py).
+# 5.0.0 (C45, CrystalHeeler, 2026-12-28): the AI recognizes people, animals and
+# vehicles live during motion; recordings are named after them (anycam_labels.py).
 CFG_LABELS               = os.environ.get("LABEL_RECORDINGS", "true").lower() == "true"
+CFG_KEEP_UNRECOGNIZED    = os.environ.get("KEEP_UNRECOGNIZED", "true").lower() != "false"
 
 MEDIA_DIR = Path(CFG_RECORDINGS)
 
@@ -2444,8 +2445,7 @@ async def main() -> None:
     # 3.6.0 (C14): recordings waiting to upload, then the uploader
     upload_load()
     asyncio.create_task(upload_worker())
-    # 5.0.0 (C45): recordings waiting for labels, then the labels
-    labels_load()
+    # 5.0.0 (C45): the AI looks at the cameras with motion
     asyncio.create_task(label_loop())
     # C37: the storage warning, and Overwrite or Stop at the full limit
     asyncio.create_task(disk_loop())

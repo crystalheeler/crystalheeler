@@ -43,7 +43,7 @@ NEEDS = (
     '_snap_state', '_stop_proc', '_throttle_wait_if_needed', 'build_authenticated_url',
     'snap_loop', '_card_key',
     'disk_recording_allowed',          # C37 (anycam_disk imports this file)
-    'labels_recording_saved',          # 5.0.0 (C45; anycam_labels imports this file)
+    'labels_motion', 'labels_recording_saved',   # 5.0.0 (C45; anycam_labels imports this file)
     'ha_event',                        # D11 (anycam_ha imports this file)
 )
 # Per-camera motion state
@@ -155,6 +155,7 @@ def _motion_feed(camera_id: str, thumb: tuple[bytes, float, float], now_m: float
             if live:
                 if ms.get("hold") is None:
                     _motion_hold_open(ms, t, now_m)      # 3.9.0-rc2.0 (B85)
+                    labels_motion(camera_id, new=True)   # 5.0.0-rc4 (C45): the AI looks from here
             else:
                 _motion_begin(camera_id)
     if live and ms.get("hold") is not None:
@@ -874,6 +875,7 @@ def _motion_judge(camera_id: str, prev: tuple[bytes, float, float],
     pct = frac * 100.0
     ms = _MOTION.get(camera_id) or {}
     ms["judge_zone"] = None
+    ms["moving"] = flags                               # 5.0.0-rc4 (C45): where the AI looks closely
     ms["cmp"] = (pct, *_motion_light_dir(prev, curr, flags))      # 3.9.0 (C30)
     _motion_note_peak(camera_id, pct, spread > MOTION_LIGHT_FRACTION)
     if _cal_on():                                       # 3.8.2: the calibration log
@@ -1186,8 +1188,7 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
     also = f" (zones: {', '.join(zones)})" if len(zones) > 1 else ""
     parts = sorted(clip.parent.glob(f"{base}-part*.mp4"))
     if len(parts) == 1:
-        # 5.0.0 (C45): a part labelled during the recording keeps its labels
-        single = clip.parent / f"{base}{parts[0].stem[len(base) + len('-part01'):]}.mp4"
+        single = clip.parent / f"{base}.mp4"
         try:
             parts[0].rename(single)
             ms["clip_path"] = single
@@ -1202,8 +1203,8 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
     else:
         log.warning(f"Motion [{camera_id}]: recording stopped, but no file was "
                     f"written in {clip.parent} — see the REC: lines above")
-    # 5.0.0 (C45): the labels first; then the upload (C14) and recording_saved (D11)
-    labels_recording_saved(camera_id, base, parts)
+    # 5.0.0 (C45): named after what the AI saw; then the upload (C14) and recording_saved (D11)
+    labels_recording_saved(camera_id, parts)
 
 
 def _motion_quiet(camera_id: str, ms: dict, now_m: float) -> bool:
@@ -1557,6 +1558,18 @@ class _TsBuffer:
             return b""
         head = b"".join(self.psi[pid] for pid in (0, TS_PMT_PID) if pid in self.psi)
         return head + b"".join(bytes(g[1]) for g in list(self.gops)[self._first(want_s):])
+
+    def keyframe(self) -> tuple[float, bytes] | None:
+        """5.0.0-rc4 (C45): (arrival time, MPEG-TS) of the newest whole keyframe."""
+        for start, gop in reversed(self.gops):
+            out = bytearray(b"".join(self.psi.values()))
+            for i in range(0, len(gop), TS_PACKET):
+                if ((gop[i + 1] & 0x1F) << 8) | gop[i + 2] != TS_VIDEO_PID:
+                    continue
+                if i and gop[i + 1] & 0x40:       # the next picture begins: this one is whole
+                    return start, bytes(out)
+                out += gop[i:i + TS_PACKET]
+        return None
 
     def preroll_seconds(self, now: float, want_s: float = MOTION_PREROLL_S) -> float:
         return now - self.gops[self._first(want_s)][0] if self.gops else 0.0
@@ -2486,6 +2499,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     if _cal_on():
         _cal_recorded(ms, zone, base)                   # 3.8.2: the calibration log
     _motion_count(ms, "rec")                                       # B96
+    labels_motion(camera_id)                                       # 5.0.0-rc4 (C45)
     ha_event(camera_id, "motion_started", {"zone": zone})          # 4.4.0 (D11)
     by = f' by zone "{zone}"' if zone is not None else ""          # B96: one line per start
     if zone is not None:
@@ -2665,6 +2679,7 @@ async def api_motion_all(request: web.Request) -> web.Response:
         cid: {"enabled": ms["enabled"], "recording": ms["recording"],
               # 3.4.0 (answer 16): the zone that started the recording
               **({"zone": ms["rec_zone"]} if ms["recording"] and ms.get("rec_zone") else {}),
+              **({"labels": ms["labels"]} if ms["recording"] and ms.get("labels") else {}),   # 5.0.0-rc4 (C45)
               # 4.0.0 (C32, answer 14): judged from still pictures
               **({"reduced": True} if _motion_detector_kind(cid) == "snapshots" else {})}
         for cid, ms in _MOTION.items() if ms["enabled"] or ms["recording"]
@@ -2678,5 +2693,6 @@ async def api_motion_status(request: web.Request) -> web.Response:
     return web.json_response({
         "motion_enabled": ms["enabled"],
         "recording":      ms["recording"],
+        "labels":         ms.get("labels") or [],       # 5.0.0-rc4 (C45): recognized so far
         "clip_path":      str(ms["clip_path"]) if ms.get("clip_path") else None,
     })

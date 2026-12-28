@@ -1,3 +1,28 @@
+## 5.0.0-rc4
+
+The AI is now part of motion detection. It looks while the motion is happening, not at saved files afterwards.
+
+### Changed
+
+- **Live recognition.** When motion starts, AnyCam looks at the live picture for people, animals and vehicles, and keeps looking until the motion ends. The recording gets its name from what was recognized, for example `Porch-20261228-101500-animal,person.mp4`. Saved files are no longer opened and checked.
+- **It looks twice at every picture:** at the area where detection is set, and closely at what is moving, at the camera's full detail. That helps with small and distant subjects.
+- **Only what is in your zones counts.** Without zones, the whole picture does. A zone that is off is ignored.
+- **Several cameras with motion take turns,** each with its newest picture, so recognition never falls behind.
+- **Uploads and Home Assistant's "recording saved" event no longer wait** for labels.
+- The setting Label Recordings is now called **Recognize Objects**.
+
+### Added
+
+- **The camera card shows what is recognized** next to REC, while it records.
+- **A new Home Assistant event, `object_detected`,** during the motion, once for each of person, animal and vehicle.
+- **Keep Recordings Without a Recognized Object,** on by default. Off deletes a recording in which nothing was recognized. A recording the AI could not look at is always kept.
+
+### Known issues
+
+- **Recognition is a help, not a guarantee.** Distant headlights at night, small or distant animals and birds can be missed.
+- **Parked vehicles do not count.** A vehicle must arrive, leave or move.
+- **Recognition needs the recording stream.** While that is not running, the recording has no name for what it shows.
+
 ## 5.0.0-rc2
 
 The fixes from a deep scan of AnyCam's code.

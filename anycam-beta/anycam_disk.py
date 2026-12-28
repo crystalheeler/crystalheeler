@@ -31,7 +31,6 @@ import aiohttp
 
 from anycam_host import H
 import anycam_backup
-import anycam_labels
 import anycam_motion
 import anycam_upload
 from anycam_zones import REC_LABEL_TAIL
@@ -119,7 +118,7 @@ def _groups(roots: list[Path]) -> dict:
 
 def _candidates(roots: list[Path], now: float) -> list[tuple[float, int, Path]]:
     """The recordings Overwrite may delete, oldest first. Blocking."""
-    queued = {str(q.get("file", "")) for q in list(anycam_upload._QUEUE)} | anycam_labels.waiting_files()
+    queued = {str(q.get("file", "")) for q in list(anycam_upload._QUEUE)}
     out = []
     for root in roots:
         try:

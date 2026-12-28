@@ -25,9 +25,8 @@ ZONES: dict[str, dict] = {}  # camera_id -> {"zones": [...], "zones_only": bool}
 # Storage tab; kept in /data/recording_zones.json, newest REC_ZONES_MAX.
 REC_ZONES: dict[str, str] = {}
 REC_ZONES_MAX = 2000
-# 5.0.0 (C45): the labels at the end of a recording's name, "-animal,person" (anycam_labels.py)
+# 5.0.0 (C45): what the AI recognized, at the end of a recording's name, "-animal,person"
 REC_LABEL_TAIL = r"-((?:animal|person|vehicle)(?:,(?:animal|person|vehicle))*)"
-REC_LABELS = re.compile(r"[-_]\d{6}(?:[-_]part\d+)?" + REC_LABEL_TAIL + "$")
 _MASKS: dict[tuple, list] = {}   # (camera_id, grid) -> [(zone, cells)], built once
 
 

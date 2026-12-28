@@ -78,5 +78,8 @@ configuration:
     name: Object Recognition
     fields:
       label_recordings:
-        name: Label Recordings
-        description: "Adds what a recording shows to its file name: person, animal, vehicle. Recognized on this device, never in the cloud."
+        name: Recognize Objects
+        description: "Recognizes people, animals and vehicles live during motion, and names the recording after them. Runs on this device, never in the cloud."
+      keep_unrecognized:
+        name: Keep Recordings Without a Recognized Object
+        description: "Off deletes a recording when it ends and nothing in it was recognized. Recognition can miss small, distant or dark subjects."

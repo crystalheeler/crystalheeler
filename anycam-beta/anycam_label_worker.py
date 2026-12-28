@@ -6,10 +6,11 @@ up the add-on's event loop, its memory goes back when it exits, and a crash
 here cannot stop a recording. It runs at the lowest priority on 2 threads: on a
 Pi 4, 4 threads are faster but leave nothing for the cameras.
 
-One JSON line in, {"path": "/media/.../file.mp4"}; one JSON line out,
-{"path": ..., "pictures": 4, "found": [[class, score, x1, y1, x2, y2, picture], ...]}
-with class "person", "animal" or "vehicle" and the box in shares of the picture, or
-{"path": ..., "error": "..."}. No AnyCam imports.
+In: a JSON line, {"bytes": n, "views": [[x1, y1, x2, y2], ...]}, then n bytes of
+MPEG-TS that hold one keyframe; a view is a part of the picture, in shares.
+Out: a JSON line, {"found": [[class, score, x1, y1, x2, y2, view number], ...]} with
+class "person", "animal" or "vehicle" and the box in shares of the whole picture,
+or {"error": "..."}. No AnyCam imports.
 """
 import json
 import os
@@ -17,50 +18,45 @@ import subprocess
 import sys
 
 import numpy as np
+from PIL import Image
 
 MODEL_SIZE = 448                       # the picture the model takes, 448 x 448
 THREADS = 2
-PLACES = (0.15, 0.40, 0.60, 0.85)      # the pictures taken from a file, as shares of its length
 MIN_SCORE = 0.15                       # low on purpose: anycam_labels.py needs the faint ones too
 NMS_IOU = 0.6
 PAD = 114                              # the grey the model was trained with around a picture
-FFMPEG_TIMEOUT_S = 60
+FFMPEG_TIMEOUT_S = 30
 # the model's COCO classes AnyCam shows; the exact animal is not reliable, so only "animal"
 CLASSES = {0: "person", 1: "vehicle", 2: "vehicle", 3: "vehicle", 5: "vehicle", 7: "vehicle",
            **{n: "animal" for n in range(14, 24)}}
 
 
-def probe(path: str) -> tuple[float, int, int]:
-    """Length in seconds, width and height of a recording."""
+def decode_picture(data: bytes) -> "np.ndarray":
+    """The keyframe as a height x width x 3 picture, at the camera's full size."""
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=width,height:format=duration", "-of", "json", path],
-        capture_output=True, timeout=FFMPEG_TIMEOUT_S, check=True).stdout
-    data = json.loads(out)
-    stream = data["streams"][0]
-    return float(data["format"].get("duration") or 0), int(stream["width"]), int(stream["height"])
+        ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(THREADS), "-f", "mpegts", "-i", "pipe:0",
+         "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", "rgb24", "-c:v", "ppm", "-f", "image2pipe", "-"],
+        input=data, capture_output=True, timeout=FFMPEG_TIMEOUT_S, check=False)
+    # a PPM header: P6, width and height, 255, each on its own line
+    head = out.stdout.split(b"\n", 3)
+    if len(head) < 4 or head[0] != b"P6":
+        raise ValueError(f"no picture: {out.stderr.decode(errors='replace').strip()[-200:]}")
+    width, height = map(int, head[1].split())
+    return np.frombuffer(head[3], np.uint8, width * height * 3).reshape(height, width, 3)
 
 
-def fit(width: int, height: int) -> tuple[int, int, int, int]:
-    """The picture's size and offset inside the model's square."""
-    r = min(MODEL_SIZE / width, MODEL_SIZE / height)
-    w, h = max(2, round(width * r)), max(2, round(height * r))
-    return w, h, (MODEL_SIZE - w) // 2, (MODEL_SIZE - h) // 2
-
-
-def picture(path: str, at: float, box: tuple[int, int, int, int]) -> "np.ndarray | None":
-    """One picture of the file in the model's square, or None."""
-    w, h, x, y = box
-    raw = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(THREADS), "-ss", f"{at:.2f}",
-         "-i", path, "-frames:v", "1", "-vf", f"scale={w}:{h}:flags=area",
-         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        capture_output=True, timeout=FFMPEG_TIMEOUT_S, check=False).stdout
-    if len(raw) != w * h * 3:
-        return None
-    square = np.full((MODEL_SIZE, MODEL_SIZE, 3), PAD, np.uint8)
-    square[y:y + h, x:x + w] = np.frombuffer(raw, np.uint8).reshape(h, w, 3)
-    return square
+def cut_out(pic: "np.ndarray", view: list) -> tuple["np.ndarray", tuple]:
+    """A view in the model's square, and how to get back: (left, top, scale, x, y)."""
+    height, width = pic.shape[:2]
+    left, top = int(view[0] * width), int(view[1] * height)
+    part = pic[top:max(top + 2, round(view[3] * height)), left:max(left + 2, round(view[2] * width))]
+    r = min(MODEL_SIZE / part.shape[1], MODEL_SIZE / part.shape[0])
+    w, h = max(2, round(part.shape[1] * r)), max(2, round(part.shape[0] * r))
+    x, y = (MODEL_SIZE - w) // 2, (MODEL_SIZE - h) // 2
+    square = Image.new("RGB", (MODEL_SIZE, MODEL_SIZE), (PAD, PAD, PAD))
+    square.paste(Image.fromarray(part).resize((w, h), Image.Resampling.BOX if r < 1
+                                              else Image.Resampling.BILINEAR), (x, y))
+    return np.asarray(square), (left, top, r, x, y)
 
 
 def suppress(boxes: "np.ndarray", scores: "np.ndarray", classes: "np.ndarray") -> list[int]:
@@ -78,35 +74,31 @@ def suppress(boxes: "np.ndarray", scores: "np.ndarray", classes: "np.ndarray") -
     return keep
 
 
-def decode(boxes: "np.ndarray", scores: "np.ndarray", box: tuple[int, int, int, int]) -> list[list]:
-    """The model's output for one picture -> [class, score, x1, y1, x2, y2] in shares."""
+def finds(boxes: "np.ndarray", scores: "np.ndarray", back: tuple, size: tuple) -> list[list]:
+    """The model's output for one view -> [class, score, x1, y1, x2, y2] in shares of the picture."""
     classes, best = scores.argmax(1), scores.max(1)
     ok = best >= MIN_SCORE
     boxes, classes, best = boxes[ok], classes[ok], best[ok]
-    w, h, x, y = box
+    left, top, r, x, y = back
     found = []
     for i in suppress(boxes, best, classes):
         name = CLASSES.get(int(classes[i]))
         if name:
-            b = (boxes[i] - [x, y, x, y]) / [w, h, w, h]
+            b = ((boxes[i] - [x, y, x, y]) / r + [left, top, left, top]) / [*size, *size]
             found.append([name, round(float(best[i]), 3), *(round(float(v), 4) for v in np.clip(b, 0, 1))])
     return found
 
 
-def look(session, path: str) -> dict:
-    """The people, animals and vehicles in a few pictures of one recording."""
-    length, width, height = probe(path)
-    box = fit(width, height)
-    found, pictures = [], 0
-    for place in PLACES:
-        pic = picture(path, max(0.0, min(length * place, length - 0.5)), box)
-        if pic is None:
-            continue
-        x = pic.transpose(2, 0, 1)[None].astype(np.float32) / 255
+def look(session, data: bytes, views: list) -> dict:
+    """The people, animals and vehicles in each view of one keyframe."""
+    pic = decode_picture(data)
+    found = []
+    for n, view in enumerate(views):
+        square, back = cut_out(pic, view)
+        x = square.transpose(2, 0, 1)[None].astype(np.float32) / 255
         boxes, scores = session.run(None, {"images": x})
-        found += [[*f, pictures] for f in decode(boxes[0], scores[0], box)]
-        pictures += 1
-    return {"path": path, "pictures": pictures, "found": found}
+        found += [[*f, n] for f in finds(boxes[0], scores[0], back, (pic.shape[1], pic.shape[0]))]
+    return {"found": found}
 
 
 def serve() -> None:
@@ -117,12 +109,13 @@ def serve() -> None:
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     session = ort.InferenceSession(sys.argv[1], options, providers=["CPUExecutionProvider"])
     print(json.dumps({"ready": True}), flush=True)
-    for line in sys.stdin:
-        path = json.loads(line)["path"]
+    while line := sys.stdin.buffer.readline():
+        ask = json.loads(line)
+        data = sys.stdin.buffer.read(ask["bytes"])
         try:
-            answer = look(session, path)
-        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as ex:
-            answer = {"path": path, "error": f"{type(ex).__name__}: {ex}"[:300]}
+            answer = look(session, data, ask["views"])
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError) as ex:
+            answer = {"error": f"{type(ex).__name__}: {ex}"[:300]}
         print(json.dumps(answer), flush=True)
 
 

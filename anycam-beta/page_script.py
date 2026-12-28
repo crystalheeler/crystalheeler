@@ -761,6 +761,7 @@ function initSnaps() {
 /* ── Motion detection state (mirrored from server) ──────────────────────── */
 const _motionEnabled = {};   // camId → bool
 const _recording     = {};   // camId → bool
+const _recLabels     = {};   // 5.0.0-rc4 (C45): camId → what the AI recognized so far, "Person, Animal"
 
 async function toggleMotion(camId) {
   try {
@@ -811,10 +812,12 @@ async function syncMotion(redraw) {
       _recZone[cam.id] = m.zone || null;    // 3.4.0 (answer 16)
       _cardRecMark(cam.id, rec);              // 4.1.2 (C34)
       const red = !!m.reduced;               // 4.0.0 (C32, answer 14)
-      if (on !== !!_motionEnabled[cam.id] || rec !== !!_recording[cam.id] || red !== !!_reducedDet[cam.id]) {
+      const seen = (m.labels || []).map(l => l[0].toUpperCase() + l.slice(1)).join(', ');
+      if (seen !== (_recLabels[cam.id] || '') || on !== !!_motionEnabled[cam.id] || rec !== !!_recording[cam.id] || red !== !!_reducedDet[cam.id]) {
         _motionEnabled[cam.id] = on;
         _recording[cam.id]     = rec;
         _reducedDet[cam.id]    = red;
+        _recLabels[cam.id]     = seen;
         if (redraw) updateCard(cam);
       }
     });
@@ -4320,7 +4323,7 @@ function cardActions(cam, clearBtn, notCamBtn) {
       + '" onclick="toggleMotion(' + jsArg(cam.id) + ')" title="'
       + (red ? 'Detection reduced: judged from still pictures, about one a second (see the cog)'
              : (motOn ? 'Motion recording on' : 'Enable motion recording')) + '">'
-      + (recOn ? '⏺ REC' : (motOn ? '⏺ Armed' : '⏺ Record')) + (red ? ' ⚠' : '') + '</button>'
+      + (recOn ? '⏺ REC' + (_recLabels[cam.id] ? ' · ' + esc(_recLabels[cam.id]) : '') : (motOn ? '⏺ Armed' : '⏺ Record')) + (red ? ' ⚠' : '') + '</button>'
     : '';
   // Globe button: opens camera web page (via Firefox addon or new tab)
   const webBtn = (cam.status === 'ready' && cam.ip)

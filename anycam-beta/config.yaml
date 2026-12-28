@@ -1,6 +1,6 @@
 name: "AnyCam (Beta)"
 description: "Release candidates of AnyCam for testing. Stop AnyCam before you start this one. Scans the local network for IP cameras (RTSP, ONVIF, MJPEG, HLS, RTMP, WebRTC, WS-RTSP) and displays live feeds in a card grid."
-version: "5.0.0-rc2"
+version: "5.0.0-rc4"
 slug: "camera_discovery_beta"
 init: false
 host_network: true
@@ -38,6 +38,7 @@ options:
     motion_clip_padding_secs: 3
   object_recognition:
     label_recordings: true
+    keep_unrecognized: true
 
 schema:
   storage:
@@ -67,6 +68,7 @@ schema:
     motion_clip_padding_secs: "int(0,30)"
   object_recognition:
     label_recordings: bool
+    keep_unrecognized: "bool?"
 
 map:
   - type: media
