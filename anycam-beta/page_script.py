@@ -3385,7 +3385,10 @@ function _zonePanelRestore() {
   const v = _zonePanelSaved();
   panel.classList.toggle('zp-folded', !!v.folded);
   document.getElementById('zone-fold').textContent = v.folded ? '▸' : '▾';
-  if (typeof v.left === 'number' && typeof v.top === 'number') _zonePanelPlace(v.left, v.top);
+  if (typeof v.left === 'number' && typeof v.top === 'number') { _zonePanelPlace(v.left, v.top); return; }
+  // On a phone Enhanced View's bar has several rows: open above it, not over it.
+  const bar = document.getElementById('focus-bar');
+  panel.style.bottom = bar && window.innerWidth <= 700 ? (bar.offsetHeight + 8) + 'px' : '';
 }
 
 function zoneFold() {
@@ -3396,8 +3399,17 @@ function zoneFold() {
   _zonePanelStore({folded});
 }
 
+// The X in the title bar. It stays in reach when the window is folded, where
+// Done and Cancel are hidden. Unsaved changes unfold the window instead.
+function zoneX() {
+  if (!_ze) return;
+  if (!_ze.dirty) { zoneCancel(); return; }
+  if (document.getElementById('zone-panel').classList.contains('zp-folded')) zoneFold();
+  _zoneHint('Not saved yet: press Done to save, or Cancel to discard.', true);
+}
+
 function zonePanelDragStart(ev) {
-  if (ev.target && ev.target.id === 'zone-fold') return;
+  if (ev.target && (ev.target.id === 'zone-fold' || ev.target.id === 'zone-x')) return;
   if (ev.button !== undefined && ev.button !== 0) return;
   const head = document.getElementById('zone-head');
   const r = document.getElementById('zone-panel').getBoundingClientRect();
@@ -3837,6 +3849,9 @@ function _zoneShowOff() {
 }
 
 window.addEventListener('resize', () => { if (_ze || _zoneShow) _zoneLayout(); });
+// Another stream of the camera can have another shape: the outlines follow the
+// video's own size. The event does not bubble, so it is caught on the way down.
+document.addEventListener('resize', () => { if (_ze || _zoneShow) _zoneLayout(); }, true);
 
 /* ── Storage browser ─────────────────────────────────────────────────────── */
 let _storageData    = null;

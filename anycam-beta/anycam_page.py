@@ -386,6 +386,7 @@ header h1{{cursor:pointer}}
              background:rgba(20,22,28,.94);border:1px solid #333;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;color:#ddd;font-size:.8rem}}
 #zone-panel .zp-head{{font-weight:700;font-size:.9rem;display:flex;align-items:center;justify-content:space-between;
                       gap:8px;cursor:move;touch-action:none;user-select:none;margin:-4px -4px 0;padding:4px}}
+#zone-panel .zp-title{{flex:1}}
 #zone-panel .zp-fold{{background:transparent;border:1px solid #444;border-radius:6px;color:#ddd;cursor:pointer;
                       width:28px;height:24px;line-height:1;font-size:.9rem}}
 /* 3.7.0-rc2.0 (C22): folded, only the title bar shows */
@@ -393,7 +394,7 @@ header h1{{cursor:pointer}}
 #zone-panel .zp-hint{{color:#aaa;line-height:1.4}}
 #zone-panel .zp-hint.zone-bad{{color:#ff7070}}
 #zone-panel .zp-btns{{display:flex;flex-wrap:wrap;gap:6px}}
-#zone-panel .zp-end{{justify-content:flex-end}}
+#zone-panel .zp-end{{justify-content:flex-end;position:sticky;bottom:-12px;margin:0 -12px -12px;padding:8px 12px 12px;background:#14161c}}
 #zone-panel .zp-only{{display:flex;align-items:center;gap:6px}}
 .zl-row{{border:1px solid #333;border-radius:8px;padding:8px;display:grid;grid-template-columns:1fr auto;gap:6px;cursor:pointer}}
 .zl-row.zl-sel{{border-color:#ffd34d}}
@@ -403,8 +404,7 @@ header h1{{cursor:pointer}}
 .zl-note{{grid-column:1 / span 2;color:#f5b942;font-size:.74rem}}
 .zl-empty{{color:#888}}
 .stor-zone{{margin-left:8px;font-size:.72rem;color:var(--orange);border:1px solid var(--orange);border-radius:6px;padding:0 5px;max-width:45%;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}  /* 3.9.0 (C31): a list of zones */
-@media (max-width:700px){{#zone-panel{{left:8px;right:8px;top:auto;bottom:60px;width:auto;max-height:45dvh}}
-  #focus-zone-ctl label.fz-show{{display:none}}}}
+@media (max-width:700px){{#zone-panel{{left:8px;right:8px;top:auto;bottom:60px;width:auto;max-height:45dvh}}}}
 .nc-modal-inner{{width:min(460px,94vw)}}
 .nc-subtitle{{font-size:.82rem;color:var(--text-dim);margin-top:-4px}}
 .nc-reasons{{display:flex;flex-wrap:wrap;gap:7px}}
@@ -845,8 +845,9 @@ header h1{{cursor:pointer}}
   <svg id="zone-svg" style="display:none" xmlns="http://www.w3.org/2000/svg"></svg>
   <div id="zone-panel" style="display:none">
     <div class="zp-head" id="zone-head" onpointerdown="zonePanelDragStart(event)" title="Drag to move">
-      <span>Detection zones</span>
+      <span class="zp-title">Detection zones</span>
       <button class="zp-fold" id="zone-fold" onclick="zoneFold()" title="Fold or unfold" aria-label="Fold or unfold">▾</button>
+      <button class="zp-fold" id="zone-x" onclick="zoneX()" title="Close" aria-label="Close">✕</button>
     </div>
     <div id="zone-hint" class="zp-hint"></div>
     <div id="zone-list"></div>

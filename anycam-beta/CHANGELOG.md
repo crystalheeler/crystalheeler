@@ -1,3 +1,21 @@
+## 5.0.0-rc5
+
+Detection zones on a phone.
+
+### Fixed
+
+- **Show zones was missing on a phone.** The checkbox is now in Enhanced View's bar on every screen size.
+- **The Detection zones window could not be closed while it was folded.** Its title bar now has an X. With unsaved changes, the X asks for Done or Cancel first.
+- **Done and Cancel were out of sight** below a long list of zones. They now stay at the bottom of the window.
+- **Zone outlines reached past the picture** after Automatic quality changed to a stream of another shape. They now follow the picture.
+- **On a phone the zones window opened over Enhanced View's bar.** It now opens above it.
+
+### Known issues
+
+- **Recognition is a help, not a guarantee.** Distant headlights at night, small or distant animals and birds can be missed.
+- **Parked vehicles do not count.** A vehicle must arrive, leave or move.
+- **Recognition needs the recording stream.** While that is not running, the recording has no name for what it shows.
+
 ## 5.0.0-rc4
 
 The AI is now part of motion detection. It looks while the motion is happening, not at saved files afterwards.
