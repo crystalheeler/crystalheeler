@@ -436,6 +436,8 @@ def probe_rtsp(url: str, username: str = "", password: str = "",
         host = p.hostname or ""
         port = p.port or 554
         path = p.path or "/"
+        if p.query:         # 5.0.0-rc2: a DVR's channel is here ("?channel=3&subtype=1")
+            path += "?" + p.query
         # Prefer caller-supplied credentials over any embedded in the URL
         u  = username or p.username or ""
         pw = password or p.password or ""

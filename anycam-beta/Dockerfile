@@ -35,10 +35,10 @@ ARG BUILD_ARCH
 #    the same Raspberry Pi Foundation origin)
 #
 # PyPI packages:
-#   aiohttp==3.13.5
-#   cryptography==48.0.0
-#   asyncssh==2.23.1, typing_extensions==4.16.0 (3.6.0: SFTP upload; 2.23.1 is
-#   the newest asyncssh that accepts cryptography 48.0.0, 2.24.x needs 48.0.1)
+#   aiohttp==3.14.5
+#   cryptography==51.0.1
+#   asyncssh==2.25.0, typing_extensions==4.16.0 (3.6.0: SFTP upload; asyncssh
+#   2.25.0 needs cryptography 48.0.1 or newer)
 #   onnxruntime==1.32.0, numpy==2.4.6 (5.0.0, C45: object recognition; pip adds
 #   flatbuffers, packaging and protobuf for onnxruntime)
 #
@@ -115,7 +115,7 @@ RUN if [ "${BUILD_ARCH}" = "aarch64" ]; then \
 #
 # 2.6.6: Pillow decodes camera JPEGs for pixel-comparison motion detection
 # (camera_discovery.py, _motion_thumb). The standard library cannot decode
-# JPEG. PyPI publishes Pillow 12.3.0 wheels for CPython 3.11 on
+# JPEG. PyPI publishes Pillow 13.0.0 wheels for CPython 3.11 on
 # manylinux_2_28 aarch64 and x86_64; Debian bookworm's glibc is 2.36.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -127,10 +127,10 @@ RUN apt-get update \
         ffmpeg \
     && echo "==> ffmpeg resolved to:" && dpkg-query -W ffmpeg \
     && pip3 install --break-system-packages --no-cache-dir \
-        aiohttp==3.13.5 \
-        cryptography==48.0.0 \
-        Pillow==12.3.0 \
-        asyncssh==2.23.1 \
+        aiohttp==3.14.5 \
+        cryptography==51.0.1 \
+        Pillow==13.0.0 \
+        asyncssh==2.25.0 \
         typing_extensions==4.16.0 \
         onnxruntime==1.32.0 \
         numpy==2.4.6 \

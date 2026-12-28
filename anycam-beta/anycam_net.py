@@ -54,6 +54,15 @@ def parse_ip_addr_json(text: str) -> list[tuple[str, str]]:
 INGRESS_PROXY = ipaddress.ip_address("172.30.32.2")
 
 
+def is_internal(ip: str) -> bool:
+    """5.0.0-rc2: an address on one of Home Assistant's own container networks."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in _INTERNAL_NETS)
+
+
 def is_allowed_client(remote: str | None) -> bool:
     """True for Home Assistant's ingress proxy and for the Pi itself (loopback)."""
     try:

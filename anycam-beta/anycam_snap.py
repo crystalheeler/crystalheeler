@@ -530,6 +530,7 @@ async def snap_loop(camera_id: str, url: str, camera: dict) -> None:
         )
 
     try:
+        tried = False
         while True:   # outer restart loop
             # 2.6.7: every ffmpeg start waits out the camera's cooldown,
             # as every other connection to it does. On 2026-10-01 the first
@@ -547,19 +548,18 @@ async def snap_loop(camera_id: str, url: str, camera: dict) -> None:
             # Idle check — stop if nobody has polled recently
             last   = _snap_last_access.get(camera_id, 0)
             idle_s = time.monotonic() - last
-            if state["frame_count"] > 0 and idle_s > 30 and not _motion_uses_snapshots(camera_id):
+            # 5.0.0-rc2: from the second try on, also when it never gave a picture;
+            # before, a dead camera was tried for ever with nobody watching.
+            if ((tried or state["frame_count"] > 0) and idle_s > 30
+                    and not _motion_uses_snapshots(camera_id)):
                 log.info(f"SNAP [{camera_id}]: idle {idle_s:.0f}s — stopping")
                 return
+            tried = True
 
-            # Focus-mode throttle: if another camera has focus, sleep most of
-            # the time so the focused camera gets the CPU.
-            # 2.6.5: not for an armed camera while the focus is live view,
-            # which decodes nothing on the Pi; the wait would blind motion
-            # detection for as long as someone watches another camera.
-            if (anycam_focus._FOCUSED_CAMERA and anycam_focus._FOCUSED_CAMERA != camera_id
-                    and not (_motion_uses_snapshots(camera_id) and anycam_focus._FOCUS_ENGINE == "go2rtc")):
-                await asyncio.sleep(1.0)   # ~1fps while another cam is focused
-                continue
+            # 5.0.0-rc2: no wait here while another camera is in Enhanced View.
+            # It saved the Pi's processor for the classic engine, which decoded
+            # that camera here and is gone since 4.6.0; what was left was a
+            # card that got no picture while another device used Enhanced View.
 
             # Select decoder
             # Respect CFG_HW_DECODE toggle: if disabled, skip hw entirely.
@@ -1169,7 +1169,7 @@ async def http_snap_loop(camera_id: str, camera: dict) -> None:
             # ── Idle check: stop if nothing has polled us in 30 s ────────────
             last   = _snap_last_access.get(camera_id, 0)
             idle_s = time.monotonic() - last
-            if (idle_s > 30 and state["frame"] is not None
+            if (idle_s > 30 and (state["frame"] is not None or _err_count)      # 5.0.0-rc2: see snap_loop
                     and not _motion_uses_snapshots(camera_id)):
                 log.info(f"SNAP [{camera_id}]: idle {idle_s:.0f}s — stopping")
                 break
@@ -1195,6 +1195,9 @@ async def http_snap_loop(camera_id: str, camera: dict) -> None:
                         request_url, auth=auth, allow_redirects=True
                     ) as resp1:
                         status1 = resp1.status
+                        # 5.0.0-rc2: this answer is the picture. Before, it was
+                        # thrown away and asked for a second time.
+                        data = await resp1.read() if status1 == 200 else b""
                         www_auth = resp1.headers.get("WWW-Authenticate", "")
 
                     if status1 == 401 and www_auth.startswith("Digest") and u:
@@ -1206,15 +1209,8 @@ async def http_snap_loop(camera_id: str, camera: dict) -> None:
                         ) as resp2:
                             final_status = resp2.status
                             data = await resp2.read() if final_status == 200 else b""
-                    elif status1 == 200:
-                        async with session.get(
-                            request_url, auth=auth, allow_redirects=True
-                        ) as resp_ok:
-                            final_status = resp_ok.status
-                            data = await resp_ok.read() if final_status == 200 else b""
                     else:
                         final_status = status1
-                        data = b""
                 else:
                     # query_params or no credentials
                     async with session.get(
@@ -1336,7 +1332,7 @@ async def handle_snapshot(request: web.Request) -> web.Response:
     # the 2s restart delay). Just serve the last buffered frame so the JS
     # poller gets something without triggering a 480p task that would stomp
     # all over the adaptive quality controller.
-    if anycam_focus._FOCUSED_CAMERA == camera_id:
+    if anycam_focus.focused_camera() == camera_id:
         # Update last_access so snap_loop's idle timer doesn't fire during focus.
         # Without this, the loop would die after 30s since the early return skips
         # the normal _snap_last_access update below.
@@ -1461,6 +1457,10 @@ async def handle_snap_status(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
+STDERR_KEEP_CHARS = 600      # of an ffmpeg's messages, for its one log line
+STDERR_NOTE_S = 60.0         # at most one debug line this often while it runs
+
+
 async def _drain_stderr(proc: object, label: str) -> None:
     """
     Drain ffmpeg stderr to prevent OS pipe buffer deadlock.
@@ -1468,7 +1468,24 @@ async def _drain_stderr(proc: object, label: str) -> None:
       - v4l2m2m / vaapi hardware decoder unavailability
       - Hikvision H.265+ (Multi-layer HEVC) incompatibility
     """
+    # 5.0.0-rc2: the first messages only, up to what the log line below shows.
+    # Before, every message of a stream that ran for days stayed in memory.
     lines: list[str] = []
+    kept = more = 0
+    noted = time.monotonic()
+
+    def keep(text: str) -> None:
+        nonlocal kept, more, noted
+        if kept < STDERR_KEEP_CHARS:
+            lines.append(text[:STDERR_KEEP_CHARS])
+            kept += len(text) + 3
+            return
+        more += 1
+        if time.monotonic() - noted > STDERR_NOTE_S:
+            noted = time.monotonic()
+            log.debug(f"Stream {label} ffmpeg stderr, still running, {more} more "
+                      f"message(s), last: {_strip_creds(text)[:300]}")
+
     try:
         while True:
             line = await proc.stderr.readline()
@@ -1476,7 +1493,7 @@ async def _drain_stderr(proc: object, label: str) -> None:
                 break
             decoded = line.decode("utf-8", errors="replace").rstrip()
             if decoded and "deprecated pixel format" not in decoded:
-                lines.append(decoded)
+                keep(decoded)
                 # 3.7.0 (B11): caught while ffmpeg runs, not only at its exit
                 if label.startswith("SNAP:") and _hw_fallback_line(decoded):
                     _HW_FALLBACK.setdefault(label[5:].strip(), _strip_creds(decoded)[:200])
@@ -1485,18 +1502,19 @@ async def _drain_stderr(proc: object, label: str) -> None:
             remaining = await proc.stderr.read(8192)
             for ln in remaining.decode("utf-8", errors="replace").splitlines():
                 if ln.strip() and "deprecated pixel format" not in ln:
-                    lines.append(ln.strip())
+                    keep(ln.strip())
         except Exception:
             pass
     except Exception:
         pass
     if not lines:
         return
-    joined = " | ".join(lines)[:600]
+    joined = " | ".join(lines)[:STDERR_KEEP_CHARS]
     # Strip credentials from RTSP URLs before logging — ffmpeg includes the
     # full authenticated URL in its error messages (SigRev-1 item 4).
     joined = _strip_creds(joined)
-    log.warning(f"Stream {label} ffmpeg stderr: {joined}")
+    log.warning(f"Stream {label} ffmpeg stderr: {joined}"
+                + (f" (and {more} more)" if more else ""))
     # 2.6.0-rc2.3: auto-disable list updated for the new candidate set.
     # hevc_drm is the rpi 4/5 HEVC path (via -hwaccel drm); when ffmpeg
     # can't init it, the stderr reads "Could not find a valid device"

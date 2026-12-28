@@ -27,8 +27,8 @@ NEEDS = (
     'snap_loop',
 )
 
-# Currently focused camera for full-screen enhanced view.
-# When set, all other snap_loops throttle to 1fps; focused loop runs native res.
+# Currently focused camera for full-screen enhanced view. Its own card gets
+# no new still pictures; other cameras are not affected (5.0.0-rc2).
 _FOCUSED_CAMERA: str | None = None
 # 2.6.3 — which engine serves the current focus session. Since 4.6.0
 # (C21) only "go2rtc" (passthrough, no snap_loop for the focused camera);
@@ -73,6 +73,36 @@ async def api_go2rtc_focus(request: web.Request) -> web.Response:
                               "levels": anycam_go2rtc._go2rtc_quality_levels(camera)})
 
 
+FOCUS_LOST_S = 20.0             # 5.0.0-rc2: no word from the page for this long
+_FOCUS_SEEN: dict[str, float] = {"t": 0.0}
+
+
+def focused_camera() -> str | None:
+    """The camera in Enhanced View now.
+
+    5.0.0-rc2: only while a page says so (every 5 s). A browser that was
+    closed never sent the end, and the camera stayed "in Enhanced View".
+    """
+    global _FOCUSED_CAMERA, _FOCUS_ENGINE
+    if _FOCUSED_CAMERA and time.monotonic() - _FOCUS_SEEN["t"] > FOCUS_LOST_S:
+        log.info(f"Focus: no word from the page for {FOCUS_LOST_S:.0f} s; "
+                 f"{_FOCUSED_CAMERA} is no longer in enhanced view")
+        state = _SNAP.get(_FOCUSED_CAMERA)
+        if state:
+            state.pop("focus_leave_kill", None)
+        _FOCUSED_CAMERA = _FOCUS_ENGINE = None
+    return _FOCUSED_CAMERA
+
+
+def _focus_keep(camera_id: str) -> web.Response:
+    """The page still shows this camera; another device's newer choice stays."""
+    global _FOCUSED_CAMERA, _FOCUS_ENGINE
+    if focused_camera() in (None, camera_id):
+        _FOCUSED_CAMERA, _FOCUS_ENGINE = camera_id, "go2rtc"
+        _FOCUS_SEEN["t"] = time.monotonic()
+    return web.json_response({"status": "ok", "focused": _FOCUSED_CAMERA})
+
+
 async def _focus_set_go2rtc(camera_id: str) -> web.Response:
     """Enter Enhanced View on the go2rtc engine.
 
@@ -93,6 +123,7 @@ async def _focus_set_go2rtc(camera_id: str) -> web.Response:
     global _FOCUSED_CAMERA, _FOCUS_ENGINE
     _FOCUSED_CAMERA = camera_id
     _FOCUS_ENGINE = "go2rtc"
+    _FOCUS_SEEN["t"] = time.monotonic()
     camera = CAMERAS[camera_id]
     state = _SNAP.get(camera_id)
     ms = _MOTION.get(camera_id)
@@ -144,6 +175,8 @@ async def handle_focus_set(request: web.Request) -> web.Response:
     camera_id = request.match_info["camera_id"]
     if camera_id not in CAMERAS:
         return web.json_response({"error": "Camera not found"}, status=404)
+    if request.rel_url.query.get("keep"):
+        return _focus_keep(camera_id)
     return await _focus_set_go2rtc(camera_id)
 
 

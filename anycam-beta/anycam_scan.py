@@ -1811,6 +1811,23 @@ async def _scan_onvif_first(ip: str, onvif: dict, meta: dict, prev: dict,
     return _onvif_card(ip, onvif, meta, prev, "ONVIF discovered")
 
 
+def _scan_give_back(dropped: dict[str, dict]) -> int:
+    """5.0.0-rc2: a scan that did not finish gives back the cards it took away.
+
+    A scan clears the cards that were never saved and finds them again. After
+    Cancel or an error it has not looked everywhere, so a card that is missing
+    then says nothing about the camera. Not one on an address with a card now.
+    """
+    have = {c.get("ip") for c in CAMERAS.values()}
+    back = {cid: c for cid, c in dropped.items()
+            if cid not in CAMERAS and c.get("ip") not in have
+            and cid not in BLACKLIST and c.get("ip") not in BLACKLIST}
+    CAMERAS.update(back)
+    if back:
+        log.info(f"Scan not finished: {len(back)} earlier card(s) kept")
+    return len(back)
+
+
 async def run_scan() -> None:
     """
     4-stage network camera discovery:
@@ -1837,6 +1854,7 @@ async def run_scan() -> None:
     # creds" on a card that's about to disappear.
     global PENDING_CAMERAS
     PENDING_CAMERAS = {}
+    dropped: dict[str, dict] = {}       # 5.0.0-rc2: the cards this scan takes away
 
     try:
         subnet  = await loop.run_in_executor(_THREAD_POOL, get_local_subnet)
@@ -1862,10 +1880,11 @@ async def run_scan() -> None:
             all_live.discard(gateway)
 
         # Remove Docker/HA-internal bridge IPs and APIPA — never real camera targets.
-        # 172.x.x.x = HA Supervisor Docker bridge (e.g. 172.30.32.1) found by mDNS.
+        # Home Assistant's own networks (e.g. 172.30.32.1, found by mDNS). 5.0.0-rc2:
+        # only those; before, all of 172.x was skipped, also a home network there.
         # 169.254.x.x = link-local/APIPA addresses.
         all_live = {ip for ip in all_live
-                    if not ip.startswith("172.")
+                    if not anycam_net.is_internal(ip)
                     and not ip.startswith("169.254.")}
         # 4.4.7 (B110): a camera AnyCam already knows, or keeps after its card
         # was removed, is always port-scanned, even when no sweep heard it.
@@ -1930,6 +1949,7 @@ async def run_scan() -> None:
 
         # Preserve cameras the user has already saved (creds, names, etc.)
         saved = {cid: c for cid, c in CAMERAS.items() if c.get("user_saved")}
+        dropped.update({cid: c for cid, c in CAMERAS.items() if cid not in saved})
         CAMERAS.clear()
         CAMERAS.update(saved)
 
@@ -2424,6 +2444,8 @@ async def run_scan() -> None:
                      f"{', '.join(suppressed_cids[:6])}"
                      f"{'…' if len(suppressed_cids) > 6 else ''}")
 
+        if SCAN_CANCELLED:
+            _scan_give_back(dropped)
         save_cameras()
         prog.finish(save=not SCAN_CANCELLED)
         ready = sum(1 for c in CAMERAS.values() if c.get("status") == "ready")
@@ -2436,8 +2458,12 @@ async def run_scan() -> None:
         log.info(SCAN_STATE["message"])
 
     except asyncio.CancelledError:
+        if _scan_give_back(dropped):
+            save_cameras()
         SCAN_STATE.update(running=False, message="Scan cancelled")
     except Exception as ex:
+        if _scan_give_back(dropped):
+            save_cameras()
         log.error(f"run_scan error: {ex}", exc_info=True)
         SCAN_STATE.update(running=False, message=f"Scan error: {ex}")
     finally:

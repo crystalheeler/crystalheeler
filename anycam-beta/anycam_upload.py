@@ -21,6 +21,8 @@ import time
 from aiohttp import web
 from pathlib import Path
 
+from anycam_host import read_store, write_store      # 5.0.0-rc2
+
 log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
@@ -47,12 +49,7 @@ def _queue_file() -> Path:
 def upload_load() -> None:
     """Read the destinations and the waiting uploads (start-up)."""
     for path, apply in ((_settings_file(), _load_settings), (_queue_file(), _load_queue)):
-        try:
-            apply(json.loads(path.read_text(encoding="utf-8")))
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as ex:
-            log.warning(f"Upload: could not read {path}: {ex}")
+        apply(read_store(path))
     if _QUEUE:
         log.info(f"Upload: {len(_QUEUE)} recording(s) waiting to upload")
 
@@ -71,12 +68,12 @@ def _load_queue(data: list) -> None:
 
 def _save_settings() -> None:
     DATA_DIR.mkdir(exist_ok=True)
-    _settings_file().write_text(json.dumps(_STATE), encoding="utf-8")
+    write_store(_settings_file(), json.dumps(_STATE))
 
 
 def _save_queue() -> None:
     DATA_DIR.mkdir(exist_ok=True)
-    _queue_file().write_text(json.dumps(_QUEUE), encoding="utf-8")
+    write_store(_queue_file(), json.dumps(_QUEUE))
 
 
 # ── destinations ─────────────────────────────────────────────────────────────
@@ -187,18 +184,32 @@ async def upload_one(target: dict, local: Path) -> None:
 async def _sftp_put(target: dict, user: str, password: str, local: Path, remote: str) -> None:
     import asyncssh
     key_id = f"{target['host']}:{target['port']}"
-    async with asyncssh.connect(target["host"], port=target["port"], username=user,
-                                password=password, known_hosts=None,
-                                connect_timeout=UPLOAD_TIMEOUT_S) as conn:
-        # Trust on first use: the server's key is saved at the first upload;
-        # a different key later stops the upload (another machine at that
-        # address, or one in between).
-        key = conn.get_server_host_key()
-        seen = key.get_fingerprint() if key else ""
-        saved = _STATE["host_keys"].get(key_id)
-        if saved and seen != saved:
-            raise RuntimeError(f"the server's key changed (was {saved}, now {seen}); "
-                               f"if that is expected, save the destination again")
+    saved = _STATE["host_keys"].get(key_id)
+    seen = ""
+
+    # Trust on first use: the server's key is saved at the first upload; a
+    # different key later stops the upload (another machine at that address,
+    # or one in between). 5.0.0-rc2: checked while connecting, so a wrong
+    # server no longer gets the password. Empty known_hosts lists, not None:
+    # None would skip this check.
+    class _KeyCheck(asyncssh.SSHClient):
+        def validate_host_public_key(self, host: str, addr: str, port: int,
+                                     key: asyncssh.SSHKey) -> bool:
+            nonlocal seen
+            seen = key.get_fingerprint()
+            return not saved or seen == saved
+
+    try:
+        conn = await asyncssh.connect(target["host"], port=target["port"], username=user,
+                                      password=password, known_hosts=([], [], []),
+                                      client_factory=_KeyCheck,
+                                      connect_timeout=UPLOAD_TIMEOUT_S)
+    except asyncssh.HostKeyNotVerifiable as ex:
+        if not (saved and seen and seen != saved):
+            raise
+        raise RuntimeError(f"the server's key changed (was {saved}, now {seen}); "
+                           f"if that is expected, save the destination again") from ex
+    async with conn:
         if not saved and seen:
             _STATE["host_keys"][key_id] = seen
             await asyncio.to_thread(_save_settings)

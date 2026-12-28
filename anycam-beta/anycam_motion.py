@@ -23,7 +23,7 @@ from PIL import Image
 from aiohttp import web
 from pathlib import Path
 
-from anycam_host import H
+from anycam_host import H, read_store, write_store
 import anycam_focus
 from anycam_go2rtc import _go2rtc_profiles      # 3.0.0-rc1.2: it moved there
 from anycam_go2rtc import _go2rtc_relay, _go2rtc_relay_result     # 3.3.0 (C4)
@@ -75,7 +75,7 @@ MOTION_KEEPER_S = 10
 
 def _motion_armed(camera_id: str) -> bool:
     ms = _MOTION.get(camera_id)
-    return bool(ms and ms["enabled"])
+    return bool(ms and ms["enabled"] and not ms.get("card_removed"))
 
 
 def _motion_on_frame(camera_id: str, frame: bytes) -> None:
@@ -86,7 +86,7 @@ def _motion_on_frame(camera_id: str, frame: bytes) -> None:
     or for cameras with no RTSP stream.
     """
     ms = _MOTION.get(camera_id)
-    if not (ms and ms["enabled"]) or ms.get("detector_live"):
+    if not _motion_armed(camera_id) or ms.get("detector_live"):
         return
     now_m = time.monotonic()
     # Decode at most once per MOTION_COMPARE_S; thumbnail ffmpeg loops can
@@ -2091,7 +2091,7 @@ def _motion_detector_kind(camera_id: str) -> str | None:
 def _motion_uses_snapshots(camera_id: str) -> bool:
     """Armed, and the snapshot path is its detector right now."""
     ms = _MOTION.get(camera_id)
-    return bool(ms and ms["enabled"] and not ms.get("detector_live"))
+    return bool(_motion_armed(camera_id) and not ms.get("detector_live"))
 
 
 async def _motion_keeper() -> None:
@@ -2102,6 +2102,8 @@ async def _motion_keeper() -> None:
         now_m = time.monotonic()
         for camera_id, ms in list(_MOTION.items()):
             try:
+                if ms.get("card_removed") and camera_id in CAMERAS:
+                    ms["card_removed"] = False      # a scan or the user brought it back
                 proc = ms.get("proc")
                 if ms["recording"] and proc is not None and proc.returncode is not None:
                     log.warning(f"Motion [{camera_id}]: recording ffmpeg exited "
@@ -2110,9 +2112,9 @@ async def _motion_keeper() -> None:
                     await _rec_zones_save_if_dirty(ms)
                     ms["recording"] = False
                     ms["proc"] = None
-                elif ms["recording"] and (not ms["enabled"] or _motion_quiet(camera_id, ms, now_m)):
+                elif ms["recording"] and (not _motion_armed(camera_id) or _motion_quiet(camera_id, ms, now_m)):
                     await _stop_recording(camera_id)
-                if ms["enabled"]:
+                if _motion_armed(camera_id):
                     _motion_ensure_pipelines(camera_id)
                     if not ms.get("detector_live"):
                         _motion_ensure_loop(camera_id)
@@ -2128,31 +2130,22 @@ async def _motion_keeper() -> None:
 
 def _motion_load() -> None:
     """Re-arm the cameras that were armed before the last restart."""
-    if not MOTION_FILE.exists():
+    stored = read_store(MOTION_FILE)
+    if not isinstance(stored, dict):
         return
-    try:
-        armed = json.loads(MOTION_FILE.read_text(encoding="utf-8")).get("armed", [])
-    except (OSError, ValueError) as ex:
-        log.warning(f"Motion: could not read {MOTION_FILE}: {ex}")
-        return
+    armed = stored.get("armed", [])
     for camera_id in armed:
         if camera_id in CAMERAS:
             _motion_state(camera_id)["enabled"] = True
             log.info(f"Motion [{camera_id}]: armed (restored)")
-    try:
-        saved = json.loads(MOTION_FILE.read_text(encoding="utf-8")).get("cameras", {})
-    except (OSError, ValueError):
-        saved = {}
+    saved = stored.get("cameras", {})
     for camera_id, raw in (saved.items() if isinstance(saved, dict) else []):
         clean, errors = _motion_validate({**MOTION_DEFAULTS, **(raw or {})})
         if camera_id in CAMERAS and not errors:
             _MOTION_CFG[camera_id] = {k: v for k, v in clean.items()
                                       if v != MOTION_DEFAULTS[k]}
     # 3.4.0 (C17, answer 17): zones in the same file
-    try:
-        zones = json.loads(MOTION_FILE.read_text(encoding="utf-8")).get("zones", {})
-    except (OSError, ValueError):
-        zones = {}
+    zones = stored.get("zones", {})
     for camera_id, raw in (zones.items() if isinstance(zones, dict) else []):
         clean, errors = anycam_zones.validate(raw)
         if camera_id in CAMERAS and not errors:
@@ -2168,9 +2161,8 @@ def _motion_load() -> None:
 def _motion_save() -> None:
     armed = sorted(cid for cid, ms in _MOTION.items() if ms["enabled"])
     DATA_DIR.mkdir(exist_ok=True)
-    MOTION_FILE.write_text(json.dumps({"armed": armed, "cameras": _MOTION_CFG,
-                                       "zones": anycam_zones.ZONES}),
-                           encoding="utf-8")
+    write_store(MOTION_FILE, json.dumps({"armed": armed, "cameras": _MOTION_CFG,
+                                         "zones": anycam_zones.ZONES}))
     # 3.8.3 (C27): and a copy under the recordings folder, which a reinstall keeps
     try:
         path = anycam_backup.write_copy(_settings_copy_dir(), _settings_entries(), CURRENT_VERSION)
@@ -2347,10 +2339,7 @@ def _rec_zones_file() -> Path:
 
 
 def _rec_zones_read() -> dict:
-    try:
-        data = json.loads(_rec_zones_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    data = read_store(_rec_zones_file())
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
 
@@ -2369,7 +2358,7 @@ def _rec_zones_save() -> None:
     anycam_zones.REC_ZONES.clear()
     anycam_zones.REC_ZONES.update(keep)
     DATA_DIR.mkdir(exist_ok=True)
-    _rec_zones_file().write_text(json.dumps(keep), encoding="utf-8")
+    write_store(_rec_zones_file(), json.dumps(keep))
 
 
 def _cam_folder_name(camera: dict) -> str:
@@ -2436,6 +2425,22 @@ async def _ensure_cam_dir(camera: dict, base: Path | None = None) -> Path:
     return path
 
 
+async def _rec_abandoned(camera_id: str, ms: dict, turn: object,
+                         proc: asyncio.subprocess.Process) -> bool:
+    """5.0.0-rc2: True, and proc is ended, when the recording was stopped while it started.
+
+    Disarming at that moment found no ffmpeg to stop yet, and the one that
+    came up a moment later ran until AnyCam restarted.
+    """
+    if ms["recording"] and ms.get("rec_turn") is turn:
+        return False
+    if ms.get("rec_turn") is turn:
+        ms["rec_queue"] = None
+    await _stop_proc(proc, exited_grace=0)
+    log.info(f"Motion [{camera_id}]: stopped while the recording was starting")
+    return True
+
+
 async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     """Start an ffmpeg recording subprocess for this camera (stream-copy, full quality).
 
@@ -2456,6 +2461,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     # 2.6.6: claim the slot before the first await, so a second motion
     # frame arriving meanwhile cannot start a second ffmpeg.
     ms["recording"] = True
+    turn = ms["rec_turn"] = object()     # 5.0.0-rc2: see _rec_abandoned
     cfg      = _motion_cfg(camera_id)
     # C37 (CrystalHeeler, 2026-12-05): no new recording at the disk's full
     # limit, once Overwrite has had its turn; anycam_disk says why, once.
@@ -2523,6 +2529,8 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
             log.warning(f"Motion [{camera_id}]: failed to start recording: {ex}")
             return
         asyncio.create_task(_drain_stderr(writer, f"REC:{camera_id}"))
+        if await _rec_abandoned(camera_id, ms, turn, writer):
+            return
         queued = ms.pop("rec_queue", None) or b""
         ms["rec_queue"] = None
         ms["proc"] = writer
@@ -2534,7 +2542,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
              f"{cfg['clip_s']} s while motion continues)")
     try:
         src = await _go2rtc_relay(camera_id, url)     # 3.3.0 (C4)
-        ms["proc"] = await asyncio.create_subprocess_exec(
+        proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-nostdin", "-loglevel", "warning",
             "-rtsp_transport", "tcp", "-timeout", "8000000",
             "-fflags", "+genpts",   # 2.6.6: Lorex packets arrive without timestamps
@@ -2547,7 +2555,10 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
         )
         # 2.6.5: drain stderr. An undrained pipe fills at 64 KB of warnings
         # and ffmpeg then blocks, stalling the recording.
-        asyncio.create_task(_drain_stderr(ms["proc"], f"REC:{camera_id}"))
+        asyncio.create_task(_drain_stderr(proc, f"REC:{camera_id}"))
+        if await _rec_abandoned(camera_id, ms, turn, proc):
+            return
+        ms["proc"] = proc
     except Exception as ex:
         ms["recording"] = False
         log.warning(f"Motion [{camera_id}]: failed to start recording: {ex}")
@@ -2612,10 +2623,22 @@ async def api_motion_toggle(request: web.Request) -> web.Response:
     return web.json_response({"motion_enabled": enabled})
 
 
+async def motion_card_removed(camera_id: str) -> None:
+    """5.0.0-rc2: the card is gone. Stop its programs; it stays armed for its return."""
+    ms = _MOTION.get(camera_id)
+    if not ms:
+        return
+    ms["card_removed"] = True
+    await _stop_recording(camera_id)
+    await _motion_stop_pipelines(camera_id)
+    log.info(f"Motion [{camera_id}]: card removed, detection and recording stopped")
+
+
 async def set_armed(camera_id: str, want: bool) -> bool:
     """Arm or disarm motion recording; the page's button and Home Assistant's switch (D11)."""
     ms = _motion_state(camera_id)
     ms["enabled"] = bool(want)
+    ms["card_removed"] = camera_id not in CAMERAS
     _motion_reset_prev(camera_id)
     if ms["enabled"]:
         _motion_ensure_pipelines(camera_id)

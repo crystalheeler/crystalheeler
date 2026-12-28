@@ -9,7 +9,10 @@ this module by anycam_host.bind() when camera_discovery.py has loaded. H reads
 a camera_discovery.py value at the moment of use, for the values that file
 replaces while it runs.
 """
+import asyncio
+import json
 import logging
+import shutil
 import stat
 from aiohttp import web
 from pathlib import Path
@@ -26,12 +29,17 @@ NEEDS = (
 )
 
 
-async def api_storage_list(request: web.Request) -> web.Response:
-    """GET /api/storage — list cameras/files in the recordings directory."""
-    import shutil as _shutil
+def _inside(path: Path) -> bool:
+    """5.0.0-rc2: a file or folder in the recordings folder; not that folder itself."""
+    root = MEDIA_DIR.resolve()
+    return root in path.resolve().parents
+
+
+def _storage_json(status: dict) -> str:
+    """The Storage tab's list as JSON. Blocking: runs in a worker thread (5.0.0-rc2)."""
     try:
-        du  = _shutil.disk_usage(str(MEDIA_DIR.parent if not MEDIA_DIR.exists()
-                                     else MEDIA_DIR))
+        du  = shutil.disk_usage(str(MEDIA_DIR.parent if not MEDIA_DIR.exists()
+                                    else MEDIA_DIR))
         pct = round(du.used / du.total * 100, 1) if du.total else 0
         disk = {
             "total_gb": round(du.total / 1e9, 1),
@@ -39,9 +47,9 @@ async def api_storage_list(request: web.Request) -> web.Response:
             "free_gb":  round(du.free  / 1e9, 1),
             "pct_used": pct,
         }
-    except Exception:
+    except OSError:
         disk = {"total_gb": 0, "used_gb": 0, "free_gb": 0, "pct_used": 0}
-    disk.update(disk_status())         # C37: warn_pct, full_pct, full_action, recording_stopped
+    disk.update(status)                # C37: warn_pct, full_pct, full_action, recording_stopped
 
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     folders = []
@@ -72,7 +80,17 @@ async def api_storage_list(request: web.Request) -> web.Response:
             "count":    len(files),
             "size_mb":  round(sum(f["size_mb"] for f in files), 1),
         })
-    return web.json_response({"disk": disk, "folders": folders})
+    return json.dumps({"disk": disk, "folders": folders})
+
+
+async def api_storage_list(request: web.Request) -> web.Response:
+    """GET /api/storage — list cameras/files in the recordings directory.
+
+    5.0.0-rc2: in a worker thread. With thousands of recordings, motion
+    detection and every picture waited until the list was ready.
+    """
+    text = await asyncio.to_thread(_storage_json, disk_status())
+    return web.json_response(text=text)
 
 
 async def api_storage_rename(request: web.Request) -> web.Response:
@@ -87,6 +105,8 @@ async def api_storage_rename(request: web.Request) -> web.Response:
         return web.json_response({"error": "Invalid name"}, status=400)
     old_abs = MEDIA_DIR / old_rel
     new_abs = old_abs.parent / new_name
+    if not (_inside(old_abs) and _inside(new_abs)):         # 5.0.0-rc2
+        return web.json_response({"error": "Forbidden"}, status=403)
     if not old_abs.exists():
         return web.json_response({"error": "Not found"}, status=404)
     if new_abs.exists():
@@ -101,7 +121,6 @@ async def api_storage_rename(request: web.Request) -> web.Response:
 
 async def api_storage_move(request: web.Request) -> web.Response:
     """POST /api/storage/move — move a file to a different camera folder."""
-    import shutil as _shutil
     try:
         data       = await request.json()
         src_rel    = Path(data["src_path"])
@@ -110,11 +129,16 @@ async def api_storage_move(request: web.Request) -> web.Response:
         return web.json_response({"error": "Invalid request"}, status=400)
     src_abs = MEDIA_DIR / src_rel
     dst_abs = MEDIA_DIR / dst_folder / src_abs.name
+    if not (_inside(src_abs) and _inside(dst_abs)):         # 5.0.0-rc2
+        return web.json_response({"error": "Forbidden"}, status=403)
     if not src_abs.exists() or not src_abs.is_file():
         return web.json_response({"error": "Source not found"}, status=404)
+    if dst_abs.exists():        # 5.0.0-rc2: before, that recording was overwritten
+        return web.json_response({"error": f"{dst_folder} already has a file named "
+                                           f"{dst_abs.name}"}, status=409)
     dst_abs.parent.mkdir(parents=True, exist_ok=True)
     try:
-        _shutil.move(str(src_abs), str(dst_abs))
+        await asyncio.to_thread(shutil.move, str(src_abs), str(dst_abs))
         log.info(f"Storage: moved {src_abs} → {dst_abs}")
         return web.json_response({"status": "ok"})
     except Exception as ex:

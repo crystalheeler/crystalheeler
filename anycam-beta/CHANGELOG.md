@@ -1,3 +1,37 @@
+## 5.0.0-rc2
+
+The fixes from a deep scan of AnyCam's code.
+
+### Fixed
+
+- **A power cut could empty the camera list.** AnyCam's settings files are now saved so that a power cut leaves the old version or the new one, never half a file. The version before the last save is kept and used when a file is damaged.
+- **A removed camera kept detecting motion and recording** until AnyCam restarted. Removing a card now stops it at once. If a scan brings the card back, motion recording goes on as before. A card marked "Not a camera" is turned off for good.
+- **Cancelling a scan dropped cards** that had no saved name or login. They now stay, also when a scan ends with an error.
+- **Moving a recording could overwrite one of the same name.** AnyCam now refuses and says why. Rename and Move also refuse paths outside the recordings folder.
+- **Opening the Storage tab paused everything else** while the list was made. With thousands of recordings that could delay motion detection and pictures.
+- **Checking a DVR's stream address left out the channel** in two rarely used checks: the substitute for H.265+ and the slow second pass of a scan.
+- **Home networks from 172.16 to 172.31 were not scanned.** Only Home Assistant's own networks are skipped now.
+- **Messages from ffmpeg piled up in memory** for as long as a stream ran.
+- **A camera that never gave a picture was tried again for ever,** even with nobody watching.
+- **Enhanced View on one device could stop new still pictures on another,** and closing the browser left it that way. AnyCam now lets go of the camera 20 seconds after the page is gone.
+- **Turning motion off at the moment a recording started** could leave a recorder running.
+- **Cameras with an HTTP picture and a login** were asked twice for every picture.
+- **Remote Storage over SFTP** sent the password before it checked the server's key. A server with another key no longer gets it.
+
+### Changed
+
+- **Newer libraries with security fixes:** aiohttp 3.14.5, cryptography 51.0.1, Pillow 13.0.0 and asyncssh 2.25.0.
+
+### Known issues
+
+- **Labels are a help, not a guarantee.** People and moving vehicles by day are recognized well. Distant headlights at night, small or distant animals and birds are often missed. A recording is never deleted or skipped because of its labels.
+- **Parked vehicles get no label.** One that does not move in any of the pictures is ignored.
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Each keeps its own cameras and settings.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 5.0.0-rc1
 
 Recordings say what they show: person, animal or vehicle.

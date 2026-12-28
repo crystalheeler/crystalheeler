@@ -40,6 +40,7 @@ import anycam_backup
 import anycam_go2rtc
 import anycam_motion
 import anycam_zones
+from anycam_host import write_store                          # 5.0.0-rc2
 
 log = logging.getLogger("anycam")
 
@@ -85,8 +86,7 @@ def load_token() -> str:
     except OSError:
         pass
     tok = secrets.token_urlsafe(32)
-    path.write_text(tok, encoding="utf-8")
-    os.chmod(path, 0o600)
+    write_store(path, tok, mode=0o600, keep=False)
     return tok
 
 

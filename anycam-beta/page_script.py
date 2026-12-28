@@ -2261,6 +2261,7 @@ async function _go2rtcTryFocus(camId, cam, session, again) {
   _focusCamId  = camId;
   _focusEngine = 'go2rtc';
   _focusLeaveStop();        // 4.7.4 (B118)
+  _focusKeep(camId);
   await fetch(BASE + '/snap/focus/' + camId + '?engine=go2rtc',
               {method: 'POST'}).catch(() => {});
   if (session !== _focusSession) return true;
@@ -2599,6 +2600,7 @@ function _liveAgainShow(g) {
   _liveAgainHide(document.getElementById('focus-video'), false);
   document.getElementById('focus-img').style.display = 'none';
   _focusLeaveStop();                      // 4.7.4 (B118)
+  _focusKeep(g.camId);
   fetch(BASE + '/snap/focus/' + encodeURIComponent(g.camId) + '?engine=go2rtc',
         {method: 'POST'}).catch(() => {});
   _liveFailReport(g.camId, 'enhanced view back',
@@ -3063,6 +3065,19 @@ let _focus4kWarnTimer = null;   // auto-dismiss timer for the 4K-fallback toast
 // knows, that camera's card gets no new still pictures, so a lost request is
 // sent again, up to FOCUS_LEAVE_TRIES times or until Enhanced View opens.
 const FOCUS_LEAVE_TRIES = 20, FOCUS_LEAVE_TIMEOUT_MS = 5000, FOCUS_LEAVE_WAIT_MS = 3000;
+// 5.0.0-rc2: while a camera is in Enhanced View, the page says so every few
+// seconds. When it stops (the browser was closed), the add-on lets go of the
+// camera by itself; before, its card got no new pictures on any device.
+const FOCUS_KEEP_MS = 5000;
+let _focusKeepTid = 0;
+function _focusKeep(camId) {
+  clearInterval(_focusKeepTid);
+  _focusKeepTid = setInterval(() => {
+    fetch(BASE + '/snap/focus/' + encodeURIComponent(camId) + '?keep=1',
+          {method: 'POST'}).catch(() => {});
+  }, FOCUS_KEEP_MS);
+}
+
 let _focusLeaveReq = null;      // {ctl, tid} while a leave request is on its way
 
 function _focusLeaveStop() {
@@ -3075,6 +3090,7 @@ function _focusLeaveStop() {
 
 function _focusLeave() {
   _focusLeaveStop();
+  clearInterval(_focusKeepTid);
   const req = _focusLeaveReq = {ctl: null, tid: 0};
   let tries = 0;
   const send = () => {
@@ -3851,7 +3867,10 @@ async function storDrop(e, dstFolder) {
     body: JSON.stringify({src_path: _dragSrc.path, dst_folder: dstFolder})
   });
   if (r.ok) { showToast('Moved to ' + dstFolder); loadStorage(); }
-  else showToast('Move failed', true);
+  else {
+    const d = await r.json().catch(() => ({}));
+    showToast('Not moved: ' + (d.error || 'no answer from the addon'), true);
+  }
   _dragSrc = null;
 }
 

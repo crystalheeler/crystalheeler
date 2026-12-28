@@ -47,12 +47,13 @@ import anycam_gate
 import anycam_net                                             # 4.3.2 (B101)
 # 3.0.0-rc1.1 (E1, stage 2): motion, recording, night boost; the Storage tab.
 import anycam_host
+from anycam_host import read_store, write_store             # 5.0.0-rc2
 import anycam_motion
 from anycam_motion import (
     _MOTION, _motion_keeper, _motion_load, _motion_on_frame,
     _motion_reset_prev, _motion_uses_snapshots, api_motion_all, api_motion_copy,
     api_motion_restore, api_motion_settings, api_motion_status, api_motion_toggle,
-    api_motion_zones,
+    api_motion_zones, motion_card_removed, set_armed,
 )
 # 3.0.0-rc1.2 (E1): go2rtc.
 import anycam_go2rtc
@@ -287,7 +288,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "5.0.0-rc1"  # must match config.yaml
+CURRENT_VERSION = "5.0.0-rc2"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -826,12 +827,26 @@ def get_fernet() -> Fernet:
     if _FERNET:
         return _FERNET
     DATA_DIR.mkdir(exist_ok=True)
-    key = KEY_FILE.read_bytes() if KEY_FILE.exists() else Fernet.generate_key()
-    if not KEY_FILE.exists():
-        KEY_FILE.write_bytes(key)
-        KEY_FILE.chmod(0o600)
-    _FERNET = Fernet(key)
+    # 5.0.0-rc2: a damaged key file is replaced from its copy. Without a copy a
+    # new key is made: the saved logins are lost, but new ones can be entered.
+    had_key = KEY_FILE.exists()
+    fernet = read_store(KEY_FILE, _parse_key, mode=0o600)
+    if fernet is None:
+        if had_key:
+            log.error("The key for the saved logins cannot be read. Please enter the "
+                      "cameras' passwords again.")
+        key = Fernet.generate_key()
+        write_store(KEY_FILE, key, mode=0o600, keep=False)
+        fernet = Fernet(key)
+    copy = KEY_FILE.with_name(KEY_FILE.name + ".bak")
+    if not copy.exists():
+        write_store(copy, KEY_FILE.read_bytes(), mode=0o600, keep=False)
+    _FERNET = fernet
     return _FERNET
+
+
+def _parse_key(raw: bytes) -> Fernet:
+    return Fernet(raw.strip())
 
 def encrypt_creds(u: str, p: str) -> str:
     return get_fernet().encrypt(json.dumps({"u": u, "p": p}).encode()).decode()
@@ -846,10 +861,10 @@ def decrypt_creds(token: str) -> tuple[str, str]:
 
 def load_cameras() -> None:
 
-    if not CAMS_FILE.exists():
-        return
     try:
-        loaded = json.loads(CAMS_FILE.read_text())
+        loaded = read_store(CAMS_FILE)
+        if loaded is None:
+            return
         for cam in loaded:
             # Migration: remove sub_stream_url == stream_url (pointless duplicate)
             if cam.get("sub_stream_url") and cam.get("sub_stream_url") == cam.get("stream_url"):
@@ -868,7 +883,7 @@ def save_cameras() -> None:
         if s.get("credentials") and s.get("stream_url"):
             s["stream_url"] = _strip_creds(s["stream_url"])
         safe.append(s)
-    CAMS_FILE.write_text(json.dumps(safe, indent=2))
+    write_store(CAMS_FILE, json.dumps(safe, indent=2))
 
 
 def _publish_scan_card(cam: dict) -> None:
@@ -901,17 +916,15 @@ def _publish_scan_card(cam: dict) -> None:
 
 def load_removed() -> None:
     """3.7.5-rc2.0 (B53): read the removed-cameras store."""
-    if not REMOVED_FILE.exists():
-        return
     try:
-        REMOVED_CAMERAS.update({c["id"]: c for c in json.loads(REMOVED_FILE.read_text())})
+        REMOVED_CAMERAS.update({c["id"]: c for c in read_store(REMOVED_FILE) or []})
     except (ValueError, KeyError, TypeError, OSError) as e:
         log.warning(f"Load removed cameras: {e}")
 
 
 def save_removed() -> None:
     DATA_DIR.mkdir(exist_ok=True)
-    REMOVED_FILE.write_text(json.dumps(list(REMOVED_CAMERAS.values()), indent=2))
+    write_store(REMOVED_FILE, json.dumps(list(REMOVED_CAMERAS.values()), indent=2))
 
 
 def _had_login(cam: dict) -> bool:
@@ -956,35 +969,32 @@ def _remember_removed(cam: dict) -> None:
 
 def load_blacklist() -> None:
 
-    if not BLACKLIST_FILE.exists():
-        return
     try:
-        BLACKLIST.update(json.loads(BLACKLIST_FILE.read_text()))
-    except Exception:
-        pass
+        BLACKLIST.update(read_store(BLACKLIST_FILE) or [])
+    except (TypeError, OSError) as e:
+        log.warning(f"Load blacklist: {e}")
 
 def save_blacklist() -> None:
 
     DATA_DIR.mkdir(exist_ok=True)
-    BLACKLIST_FILE.write_text(json.dumps(list(BLACKLIST)))
+    write_store(BLACKLIST_FILE, json.dumps(list(BLACKLIST)))
 
 # In-memory feedback store: cid → rich fingerprint record
 FEEDBACK: dict = {}
 
 def load_feedback() -> None:
 
-    if not FEEDBACK_FILE.exists():
-        return
     try:
-        FEEDBACK.update(json.loads(FEEDBACK_FILE.read_text()))
-        log.info(f"Loaded {len(FEEDBACK)} feedback record(s)")
+        FEEDBACK.update(read_store(FEEDBACK_FILE) or {})
+        if FEEDBACK:
+            log.info(f"Loaded {len(FEEDBACK)} feedback record(s)")
     except Exception as e:
         log.warning(f"Feedback load: {e}")
 
 def save_feedback() -> None:
 
     DATA_DIR.mkdir(exist_ok=True)
-    FEEDBACK_FILE.write_text(json.dumps(FEEDBACK, indent=2))
+    write_store(FEEDBACK_FILE, json.dumps(FEEDBACK, indent=2))
 
 
 def _matches_feedback_fingerprint(host: dict, port: int) -> tuple[bool, str]:
@@ -1094,17 +1104,13 @@ async def submit_to_community(record: dict) -> None:
 
 def load_runtime() -> dict:
     """Load persisted runtime state (last run version, etc.)."""
-    if not RUNTIME_FILE.exists():
-        return {}
-    try:
-        return json.loads(RUNTIME_FILE.read_text())
-    except Exception:
-        return {}
+    data = read_store(RUNTIME_FILE)
+    return data if isinstance(data, dict) else {}
 
 def save_runtime(data: dict) -> None:
 
     DATA_DIR.mkdir(exist_ok=True)
-    RUNTIME_FILE.write_text(json.dumps(data, indent=2))
+    write_store(RUNTIME_FILE, json.dumps(data, indent=2))
 
 def get_startup_mode() -> str:
     """
@@ -1415,11 +1421,30 @@ async def api_rename_camera(request: web.Request) -> web.Response:
         save_cameras()
     return web.json_response({"status": "ok"})
 
+async def _stop_removed(cid: str) -> None:
+    """5.0.0-rc2: a removed card's recording, motion detection and pictures end.
+
+    Before, an armed camera kept detecting and recording until AnyCam
+    restarted. It stays armed: when a scan brings the card back, motion
+    recording goes on, as it did before.
+    """
+    await motion_card_removed(cid)
+    state = _SNAP.get(cid) or {}
+    task, proc = state.get("task"), state.get("proc")
+    if task and not task.done():
+        task.cancel()
+        await asyncio.wait([task], timeout=5)
+    if proc is not None and proc.returncode is None:
+        await _stop_proc(proc)
+
+
 async def api_delete_camera(request: web.Request) -> web.Response:
 
     cid = request.match_info["camera_id"]
     cam = CAMERAS.pop(cid, None)
     save_cameras()
+    if cam:
+        await _stop_removed(cid)
     # 3.7.5-rc2.0 (B53): the camera becomes scannable again; its details are
     # kept (no password), so the next scan gives the card back without probing.
     if cam and cam.get("ip"):
@@ -1483,6 +1508,9 @@ async def api_not_camera(request: web.Request) -> web.Response:
     CAMERAS.pop(cid, None)
     save_cameras()
     save_blacklist()
+    await _stop_removed(cid)
+    if (_MOTION.get(cid) or {}).get("enabled"):     # not a camera: it does not come back armed
+        await set_armed(cid, False)
 
     if share and COMMUNITY_ENDPOINT:
         asyncio.create_task(submit_to_community(record))
