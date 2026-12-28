@@ -1,3 +1,19 @@
+## 4.7.4
+
+Enhanced View closes at once, also when the connection is gone.
+
+### Fixed
+
+- **The X left a black screen when the connection dropped.** Enhanced View waited for the add-on's answer before it closed. When a phone changed from cellular to Wi-Fi, for example, no answer came, and the screen stayed black with a red X. Now it closes at once and tells the add-on in the background, again every few seconds if needed. The back-up snapshots in Enhanced View no longer wait for that answer either.
+
+### Known issues
+
+- **AnyCam and AnyCam (Beta) cannot run at the same time.** They use the same ports and the same integration. Each keeps its own cameras and settings.
+- **A camera that sends RTSP MJPEG with a single quantization table** plays no video in go2rtc 1.11.0 (1.9.14 played it). CamProxy boards send two tables and are not affected.
+- **Dashboard cards that showed AnyCam cameras stay** after AnyCam's integration is removed. Delete them yourself.
+- **A plain Picture card** for a removed camera still shows Home Assistant's own warning.
+- **A camera whose main stream gives go2rtc no video** plays on AnyCam's card but not in Home Assistant.
+
 ## 4.7.3
 
 Live video also works directly over a VPN whose addresses start with 172.16 to 172.31.

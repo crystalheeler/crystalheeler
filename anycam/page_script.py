@@ -2260,6 +2260,7 @@ async function _go2rtcTryFocus(camId, cam, session, again) {
   }
   _focusCamId  = camId;
   _focusEngine = 'go2rtc';
+  _focusLeaveStop();        // 4.7.4 (B118)
   await fetch(BASE + '/snap/focus/' + camId + '?engine=go2rtc',
               {method: 'POST'}).catch(() => {});
   if (session !== _focusSession) return true;
@@ -2597,6 +2598,7 @@ function _liveAgainShow(g) {
   _focusEngine = 'go2rtc';                // ends the snapshot loop
   _liveAgainHide(document.getElementById('focus-video'), false);
   document.getElementById('focus-img').style.display = 'none';
+  _focusLeaveStop();                      // 4.7.4 (B118)
   fetch(BASE + '/snap/focus/' + encodeURIComponent(g.camId) + '?engine=go2rtc',
         {method: 'POST'}).catch(() => {});
   _liveFailReport(g.camId, 'enhanced view back',
@@ -3055,6 +3057,42 @@ let _focusCamId   = null;
 let _focusTimer   = null;
 let _focus4kWarnTimer = null;   // auto-dismiss timer for the 4K-fallback toast
 
+// 4.7.4 (B118): tell the add-on that no camera is in Enhanced View. Nothing
+// waits for the answer: with no connection the request can hang for minutes,
+// and Enhanced View stayed open, black, until it ended. Until the add-on
+// knows, that camera's card gets no new still pictures, so a lost request is
+// sent again, up to FOCUS_LEAVE_TRIES times or until Enhanced View opens.
+const FOCUS_LEAVE_TRIES = 20, FOCUS_LEAVE_TIMEOUT_MS = 5000, FOCUS_LEAVE_WAIT_MS = 3000;
+let _focusLeaveReq = null;      // {ctl, tid} while a leave request is on its way
+
+function _focusLeaveStop() {
+  const req = _focusLeaveReq;
+  _focusLeaveReq = null;
+  if (!req) return;
+  clearTimeout(req.tid);
+  if (req.ctl) req.ctl.abort();
+}
+
+function _focusLeave() {
+  _focusLeaveStop();
+  const req = _focusLeaveReq = {ctl: null, tid: 0};
+  let tries = 0;
+  const send = () => {
+    const ctl = req.ctl = new AbortController();
+    tries++;
+    req.tid = setTimeout(() => ctl.abort(), FOCUS_LEAVE_TIMEOUT_MS);
+    fetch(BASE + '/snap/focus', {method: 'DELETE', signal: ctl.signal})
+      .then(r => r.ok, () => false)
+      .then(ok => {
+        if (_focusLeaveReq !== req) return;
+        clearTimeout(req.tid);
+        if (ok || tries >= FOCUS_LEAVE_TRIES) { _focusLeaveReq = null; return; }
+        req.tid = setTimeout(send, FOCUS_LEAVE_WAIT_MS);
+      });
+  };
+  send();
+}
+
 async function openFocus(camId) {
   const cam = cameras.find(c => c.id === camId);
   // 3.4.0: also a WebRTC or WS-RTSP camera (status 'info'), which 3.2.0-rc1.0 plays
@@ -3088,7 +3126,7 @@ async function _startFocusBasic(camId, cam) {
   img.style.visibility = 'hidden';
   _focusLoading(true);
   // Out of focus mode on the add-on, so the card's picture loop serves this camera.
-  await fetch(BASE + '/snap/focus', {method: 'DELETE'}).catch(() => {});
+  _focusLeave();
   const infoEl = document.getElementById('focus-info');
   const name = esc(displayName(cam));
   let last = -1, frames = 0, t0 = performance.now(), fps = null, res = null, prevUrl = null;
@@ -3153,7 +3191,7 @@ async function closeFocus() {
   _feedFocusPaint();        // 4.7.0 (C39)
   clearTimeout(_focusTimer);
   clearTimeout(_focus4kWarnTimer);
-  await fetch(BASE + '/snap/focus', {method: 'DELETE'}).catch(() => {});
+  _focusLeave();            // 4.7.4 (B118): not waited for
   document.getElementById('focus-overlay').style.display = 'none';
   document.getElementById('focus-img').src = '';
   document.getElementById('focus-img').style.visibility = '';
