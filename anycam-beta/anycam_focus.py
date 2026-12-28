@@ -46,7 +46,8 @@ async def api_go2rtc_focus(request: web.Request) -> web.Response:
     """
     camera_id = request.match_info["camera_id"]
     if not anycam_go2rtc._GO2RTC_READY:
-        return web.json_response({"ok": False, "reason": "go2rtc is not running"})
+        # retry (4.7.2, B117): a later try can work, so Enhanced View keeps trying
+        return web.json_response({"ok": False, "reason": "go2rtc is not running", "retry": True})
     camera = CAMERAS.get(camera_id)
     if not camera:
         return web.json_response({"ok": False, "reason": "camera not found"},
@@ -57,14 +58,15 @@ async def api_go2rtc_focus(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "reason": "bad profile index"},
                                  status=400)
     if anycam_go2rtc._rtsp_stuck(camera_id):    # 3.7.4 (B6, B32): no RTSP to it
-        return web.json_response({"ok": False, "reason": anycam_go2rtc.RTSP_STUCK_REASON})
+        return web.json_response({"ok": False, "reason": anycam_go2rtc.RTSP_STUCK_REASON,
+                                  "retry": True})
     src, codec, reason = _go2rtc_profile_source(camera, prof_idx)
     if not src:
         return web.json_response({"ok": False, "reason": reason, "codec": codec})
     name = _go2rtc_shared_name(camera_id, src)     # 3.3.0 (C4): shared with the other users
     if not await _go2rtc_register(name, src, camera_id):
         return web.json_response({"ok": False,
-                                  "reason": "go2rtc rejected the stream"})
+                                  "reason": "go2rtc rejected the stream", "retry": True})
     return web.json_response({"ok": True, "stream": name,
                               "profile": prof_idx, "codec": codec,
                               # 4.5.0 (C37): the levels for the Quality menu

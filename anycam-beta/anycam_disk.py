@@ -8,7 +8,7 @@ tab's bar shows it. On Home Assistant OS that disk also holds Home Assistant
 and its backups, so the limits protect them too.
 
 Overwrite deletes only the files AnyCam named (<camera>[-<zone>]-<date>-<time>
-[-partNN].mp4 or .mkv, or the older underscore names) in the camera folders
+[-partNN][-<labels>].mp4 or .mkv, or the older underscore names) in the camera folders
 of a recordings folder. It never deletes the settings copies, a file changed
 in the last 2 minutes (it can still be open), or a file that waits for Remote
 Storage. When nothing is left to delete and the disk is still at the full
@@ -31,8 +31,10 @@ import aiohttp
 
 from anycam_host import H
 import anycam_backup
+import anycam_labels
 import anycam_motion
 import anycam_upload
+from anycam_zones import REC_LABEL_TAIL
 
 log = logging.getLogger("anycam")
 
@@ -46,7 +48,7 @@ MARGIN = 5.0        # points: a warning clears this far below its limit, and
                     # Overwrite deletes down to the full limit less this
 FRESH_S = 120.0     # a file changed this recently can still be open
 FIRST_CHECK_S = 20.0
-REC_NAME = re.compile(r"[-_]\d{8}[-_]\d{6}([-_]part\d+)?\.(mp4|mkv)$", re.IGNORECASE)
+REC_NAME = re.compile(rf"[-_]\d{{8}}[-_]\d{{6}}([-_]part\d+)?({REC_LABEL_TAIL})?\.(mp4|mkv)$", re.IGNORECASE)
 
 _STATE: dict = {}             # disk (st_dev) → {"warned", "stopped", "overwrote"}
 _LIMIT_SAID = {"said": False}
@@ -117,7 +119,7 @@ def _groups(roots: list[Path]) -> dict:
 
 def _candidates(roots: list[Path], now: float) -> list[tuple[float, int, Path]]:
     """The recordings Overwrite may delete, oldest first. Blocking."""
-    queued = {str(q.get("file", "")) for q in list(anycam_upload._QUEUE)}
+    queued = {str(q.get("file", "")) for q in list(anycam_upload._QUEUE)} | anycam_labels.waiting_files()
     out = []
     for root in roots:
         try:

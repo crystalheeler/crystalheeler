@@ -39,7 +39,7 @@ import anycam_probe                                 # 4.7.0-rc6 (C43)
 log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
-NEEDS = ('CAMERAS', 'CFG_FEED_ALERT', 'CFG_FEED_NOTIFY', 'DATA_DIR', 'decrypt_creds', 'ha_event')
+NEEDS = ('CAMERAS', 'CFG_FEED_ALERT', 'CFG_FEED_PUSH', 'DATA_DIR', 'decrypt_creds', 'ha_event')
 
 # ── The light (C39) ──────────────────────────────────────────────────────────
 CHECK_S = 1.0            # go2rtc's counters are read this often
@@ -55,7 +55,7 @@ ALERT_CHOICES = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "1min": 60, "2min": 1
                  "2h": 7200, "6h": 21600, "12h": 43200, "24h": 86400}
 ALERT_FILE = "feed_alerts.json"     # camera id -> "global", "off" or a key of ALERT_CHOICES
 NOTE_PREFIX = "anycam_feed_"
-NOTIFY_RE = re.compile(r"^[a-z0-9_]{1,80}$")
+PUSH_RE = re.compile(r"^mobile_app_[a-z0-9_]+$")
 
 # ── The keyframe interval (C41) ──────────────────────────────────────────────
 KF_WANT = 4              # keyframes to see (3 intervals)
@@ -116,16 +116,21 @@ def alert_after_s(camera_id: str) -> int | None:
     return ALERT_CHOICES.get(choice)
 
 
-def notify_services() -> list[str]:
-    """The Configuration tab's notify services, as "mobile_app_x" names."""
-    out = []
-    for part in re.split(r"[,\s]+", str(CFG_FEED_NOTIFY or "")):
-        name = part.strip().lower()
-        if name.startswith("notify."):
-            name = name[len("notify."):]
-        if name and name != "null" and NOTIFY_RE.match(name) and name not in out:
-            out.append(name)
-    return out
+async def push_services() -> list[str]:
+    """4.7.1: the notify service of every phone and tablet with the Home
+    Assistant app ("mobile_app_x"), asked at each alert so a new phone is
+    included. Empty when push is off."""
+    if not CFG_FEED_PUSH:
+        return []
+    try:
+        domains = await anycam_motion._ha_api("GET", "services")
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as ex:
+        log.warning(f"FEED: could not list the phones for push notifications: {ex}")
+        return []
+    for d in domains if isinstance(domains, list) else []:
+        if isinstance(d, dict) and d.get("domain") == "notify":
+            return sorted(s for s in (d.get("services") or {}) if PUSH_RE.match(s))
+    return []
 
 
 def duration_text(seconds: float) -> str:
@@ -309,7 +314,11 @@ def _clock(t: float) -> str:
 async def _alert_send(camera_id: str, title: str, message: str) -> None:
     """The Home Assistant notification (replacing the camera's last one) and the phones."""
     await anycam_motion._ha_notify(title, message, NOTE_PREFIX + re.sub(r"\W", "_", camera_id))
-    for svc in notify_services():
+    services = await push_services()
+    if CFG_FEED_PUSH:
+        log.info(f"FEED [{camera_id}]: push notification to "
+                 f"{', '.join(services) or 'no one: no phone or tablet with the Home Assistant app found'}")
+    for svc in services:
         try:
             await anycam_motion._ha_api("POST", f"services/notify/{svc}",
                                         {"title": title, "message": message,
@@ -640,7 +649,7 @@ async def api_feed_settings(request: web.Request) -> web.Response:
     else:
         await asyncio.to_thread(_alerts_load)
     return web.json_response({"alert": alert_choice(camera_id), "global": global_alert(),
-                              "choices": _choices(), "notify": notify_services()})
+                              "choices": _choices(), "push": bool(CFG_FEED_PUSH)})
 
 
 async def api_keyframes(request: web.Request) -> web.Response:

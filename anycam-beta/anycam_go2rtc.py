@@ -103,12 +103,19 @@ def _go2rtc_webrtc_conf(ips: list[str] | None) -> dict:
     No STUN server: go2rtc's default asks public servers (Cloudflare,
     Google) for the Pi's public address and offers it, and the video then
     went over the internet (B92). The viewer gets only the Pi's own private
-    addresses. go2rtc hides 172.16.0.0/12 as Docker; an address list
-    replaces that rule (B93). With no list, go2rtc picks the addresses.
+    addresses (B93). With no list, go2rtc picks the addresses.
+
+    4.7.3 (B95): go2rtc listens on every listed address, but it never tells
+    the viewer about one in 172.16.0.0/12, which it takes for Docker
+    (FilterCandidate, go2rtc 1.11.0). It sends "candidates" without that
+    check, so those addresses, a VPN's for example, go there too.
     """
     conf: dict = {"listen": f":{GO2RTC_WEBRTC_PORT}", "ice_servers": []}
     if ips:
         conf["filters"] = {"ips": list(ips)}
+        hidden = [ip for ip in ips if anycam_net.is_hidden_by_go2rtc(ip)]
+        if hidden:
+            conf["candidates"] = [f"{ip}:{GO2RTC_WEBRTC_PORT}" for ip in hidden]
     return conf
 
 
@@ -1044,7 +1051,9 @@ async def _rtsp_stuck_recheck(camera_id: str) -> None:
 
 # 3.7.2 (B40): the page reports when a card or Enhanced View gives up on
 # live view, so the add-on log shows it (before, only the browser console).
-LIVE_FAIL_WHERE = ("card", "enhanced view", "enhanced view retry")   # 3.7.3 (B45): the retry
+LIVE_FAIL_WHERE = ("card", "enhanced view", "enhanced view retry",   # 3.7.3 (B45): the retry
+                   # 4.7.2 (B117): the tries behind the snapshots, and how they end
+                   "enhanced view again", "enhanced view stop", "enhanced view back")
 SMART_CODEC_HINT = ("if this camera uses H.264+, H.265+ or Smart Codec, turn it off, or set "
                     "its I-frame interval equal to its frame rate")
 NETWORK_HINT = "the network between the viewer and the add-on is slow or losing data"   # 4.2.0 (B83)
@@ -1057,7 +1066,13 @@ def _live_fail_line(camera_id: str, where: str, reason: str) -> str:
     reason = " ".join(str(reason).split())[:200]
     if where == "enhanced view retry":
         return f"LIVE [{camera_id}]: enhanced view tries WebRTC, video only: {reason}"
-    then = "uses still pictures" if where == "card" else "uses the classic view"
+    if where == "enhanced view back":          # 4.7.2 (B117)
+        return f"LIVE [{camera_id}]: enhanced view is back on live video ({reason})"
+    if where == "enhanced view stop":
+        return f"LIVE [{camera_id}]: enhanced view stays on snapshots: {reason}"
+    if where == "enhanced view again":
+        return f"LIVE [{camera_id}]: enhanced view has no live video yet, and keeps trying: {reason}"
+    then = "uses still pictures" if where == "card" else "shows snapshots"
     line = f"LIVE [{camera_id}]: {where} {then}: {reason}"
     if reason.startswith("no video within"):
         # 4.2.0 (B83): the page names the cause; the hint matches it
@@ -1066,7 +1081,7 @@ def _live_fail_line(camera_id: str, where: str, reason: str) -> str:
         elif reason.endswith("packets lost)"):
             hint = NETWORK_HINT
         elif reason.endswith("did not answer)"):
-            hint = CAMERA_BUSY_HINT
+            hint = CAMERA_BUSY_HINT if where == "card" else CAMERA_BUSY_HINT.rsplit(";", 1)[0]
         else:
             hint = f"{NETWORK_HINT}; or {SMART_CODEC_HINT}"
         line += f" ({hint})"
@@ -1084,7 +1099,8 @@ async def api_live_fail(request: web.Request) -> web.Response:
     if camera_id not in CAMERAS or where not in LIVE_FAIL_WHERE:
         return web.json_response({"error": "unknown camera or place"}, status=400)
     log.info(_live_fail_line(camera_id, where, body.get("reason", "")))
-    _rtsp_stuck_sign(camera_id, str(body.get("reason", "")))     # 3.7.4 (B6, B32)
+    if where != "enhanced view back":
+        _rtsp_stuck_sign(camera_id, str(body.get("reason", "")))     # 3.7.4 (B6, B32)
     return web.json_response({"status": "ok"})
 
 
@@ -1271,7 +1287,7 @@ async def handle_go2rtc_ws(request: web.Request) -> web.StreamResponse:
             log.warning(f"go2rtc: live view for {camera_id} could not reach "
                         f"go2rtc: {ex}")
             # The browser treats an error that names no mode as fatal before
-            # the first frame, and falls back to the classic view at once.
+            # the first frame: snapshots at once, then new tries (4.7.2, B117).
             await client_ws.send_json({"type": "error",
                                        "value": "anycam: go2rtc unreachable"})
             await client_ws.close()

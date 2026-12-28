@@ -28,7 +28,6 @@ import anycam_focus
 from anycam_go2rtc import _go2rtc_profiles      # 3.0.0-rc1.2: it moved there
 from anycam_go2rtc import _go2rtc_relay, _go2rtc_relay_result     # 3.3.0 (C4)
 import anycam_zones                                                 # 3.4.0 (C17)
-import anycam_upload                                                # 3.6.0 (C14)
 import anycam_backup                                                # 3.8.3 (C27)
 import anycam_objects                                               # 4.0.0 (C32)
 
@@ -44,6 +43,7 @@ NEEDS = (
     '_snap_state', '_stop_proc', '_throttle_wait_if_needed', 'build_authenticated_url',
     'snap_loop', '_card_key',
     'disk_recording_allowed',          # C37 (anycam_disk imports this file)
+    'labels_recording_saved',          # 5.0.0 (C45; anycam_labels imports this file)
     'ha_event',                        # D11 (anycam_ha imports this file)
 )
 # Per-camera motion state
@@ -1186,7 +1186,8 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
     also = f" (zones: {', '.join(zones)})" if len(zones) > 1 else ""
     parts = sorted(clip.parent.glob(f"{base}-part*.mp4"))
     if len(parts) == 1:
-        single = clip.parent / f"{base}.mp4"
+        # 5.0.0 (C45): a part labelled during the recording keeps its labels
+        single = clip.parent / f"{base}{parts[0].stem[len(base) + len('-part01'):]}.mp4"
         try:
             parts[0].rename(single)
             ms["clip_path"] = single
@@ -1201,10 +1202,8 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
     else:
         log.warning(f"Motion [{camera_id}]: recording stopped, but no file was "
                     f"written in {clip.parent} — see the REC: lines above")
-    # 3.6.0 (C14): upload the finished files, if the camera has a destination
-    anycam_upload.enqueue(camera_id, parts)
-    if parts:
-        ha_event(camera_id, "recording_saved", {"files": parts})   # 4.4.0 (D11)
+    # 5.0.0 (C45): the labels first; then the upload (C14) and recording_saved (D11)
+    labels_recording_saved(camera_id, base, parts)
 
 
 def _motion_quiet(camera_id: str, ms: dict, now_m: float) -> bool:

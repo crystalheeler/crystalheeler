@@ -216,7 +216,7 @@ def ha_event(camera_id: str, kind: str, data: dict | None = None) -> None:
         return
     cam = CAMERAS.get(camera_id) or {"id": camera_id}
     if kind == "recording_saved":
-        data = recording_event_data((data or {}).get("files") or [])
+        data = recording_event_data((data or {}).get("files") or [], (data or {}).get("labels") or [])
     try:
         _broadcast({"type": "event", "camera": camera_id, "key": ha_key(cam),
                     "event": kind, "data": dict(data or {})})
@@ -224,10 +224,11 @@ def ha_event(camera_id: str, kind: str, data: dict | None = None) -> None:
         pass
 
 
-def recording_event_data(parts: list) -> dict:
+def recording_event_data(parts: list, labels: list) -> dict:
     files = [str(p) for p in parts]
     first = files[0] if files else ""
-    return {"file": first, "files": files, "media_content_id": media_content_id(first) if first else None}
+    return {"file": first, "files": files, "labels": list(labels),
+            "media_content_id": media_content_id(first) if first else None}
 
 
 def _offline_events(state: dict) -> None:

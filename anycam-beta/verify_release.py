@@ -94,7 +94,7 @@ except SyntaxError as e:
 # 3.0.0-rc1.0: the module list must match what the code imports and what the
 # image copies. A file missing from the Dockerfile fails only on the device.
 _local = {p.name for p in ROOT.glob("*.py")}
-_imported = {"camera_discovery.py"}
+_imported = {"camera_discovery.py", "anycam_label_worker.py"}     # 5.0.0: the worker runs as its own process
 for _m in MODULES:
     for _n in ast.walk(ast.parse(_sources[_m])):
         _names = ([a.name for a in _n.names] if isinstance(_n, ast.Import)
@@ -252,7 +252,9 @@ CONTRACTS = {
                               '"ffmpeg": {"bin": GO2RTC_FFMPEG_BIN}',
                               '"webrtc": _go2rtc_webrtc_conf(ips)'],
     # 4.2.0 (B92, B93): no STUN server; WebRTC offers only the add-on's private addresses.
-    "_go2rtc_webrtc_conf":   ['"ice_servers": []', '{"ips": list(ips)}'],
+    # 4.7.3 (B95): the ones go2rtc hides are named as candidates.
+    "_go2rtc_webrtc_conf":   ['"ice_servers": []', '{"ips": list(ips)}',
+                              "is_hidden_by_go2rtc(ip)", 'conf["candidates"]'],
     # Inline config: a file path would let go2rtc write camera passwords to disk.
     "_go2rtc_supervisor":    ['"-config", _go2rtc_config(ips)',
                               "anycam_net.own_private_addresses", "_go2rtc_addr_watch(proc, ips)"],
@@ -740,9 +742,11 @@ if cv_match:
 print("\n[6/8] Settings consistency (run.sh, config.yaml, translations)")
 
 
-def _yaml_block_keys(text: str, block: str) -> set:
-    """Keys indented two spaces under a top-level 'block:' line."""
-    keys, inside = set(), False
+def _yaml_block_keys(text: str, block: str) -> list:
+    """The settings under a top-level 'block:' line as "section.key", in file
+    order (4.7.1: every setting is in a section). In the translations the keys
+    are one level deeper, under the section's 'fields:'."""
+    keys, inside, section, deep = [], False, "", False
     for ln in text.splitlines():
         if re.match(rf"^{block}:\s*$", ln):
             inside = True
@@ -750,20 +754,35 @@ def _yaml_block_keys(text: str, block: str) -> set:
         if inside:
             if ln and not ln.startswith(" "):
                 break
-            m = re.match(r"^  ([a-z0-9_]+):", ln)
-            if m:
-                keys.add(m.group(1))
+            m = re.match(r"^( +)([a-z0-9_]+):", ln)
+            if m and len(m.group(1)) == 2:
+                section, deep = m.group(2), False
+                if ln.strip() != section + ":":
+                    keys.append(section)            # a setting outside the sections
+            elif m and len(m.group(1)) == 4 and block == "configuration":
+                deep = m.group(2) == "fields"
+            elif m and (len(m.group(1)) == 4 or (deep and len(m.group(1)) == 6)):
+                keys.append(f"{section}.{m.group(2)}")
     return keys
 
 
 _root = pathlib.Path(__file__).parent
-_run_reads = set(re.findall(r"bashio::config '([a-z0-9_]+)'",
+_run_reads = set(re.findall(r"bashio::config '([a-z0-9_.]+)'",
                             (_root / "run.sh").read_text(encoding="utf-8")))
-_opts   = _yaml_block_keys(_cfg_text, "options")
-_schema = _yaml_block_keys(_cfg_text, "schema")
-_trans  = _yaml_block_keys((_root / "translations" / "en.yaml").read_text(encoding="utf-8"),
-                           "configuration")
-settings_ok = True
+_opts_l   = _yaml_block_keys(_cfg_text, "options")
+_schema_l = _yaml_block_keys(_cfg_text, "schema")
+_trans_l  = _yaml_block_keys((_root / "translations" / "en.yaml").read_text(encoding="utf-8"),
+                             "configuration")
+_opts, _schema, _trans = set(_opts_l), set(_schema_l), set(_trans_l)
+settings_ok = bool(_opts)
+if not _opts:
+    fail("F7 found no settings in config.yaml - the parser needs updating")
+if not _opts_l == _schema_l == _trans_l:
+    fail("F7 config.yaml options, schema and translations/en.yaml list the settings in different orders")
+    settings_ok = False
+for k in sorted(k for k in _opts if "." not in k):
+    fail(f"F7 '{k}' is outside the Configuration tab's sections")
+    settings_ok = False
 for k in sorted(_run_reads - _opts):
     fail(f"F7 run.sh reads '{k}', which config.yaml does not define (bashio would return null)")
     settings_ok = False
@@ -859,6 +878,15 @@ def _check_build_inputs() -> bool:
     if f"go2rtc {ver}" not in (ROOT / "www" / "video-rtc.js").read_text(encoding="utf-8").split("*/")[0] \
             and f"/{ver}/www/video-rtc.js" not in (ROOT / "www" / "video-rtc.js").read_text(encoding="utf-8"):
         fail(f"F1 www/video-rtc.js is not the player of go2rtc {ver}")
+        good = False
+    # 5.0.0 (C45): the recognition model is AnyCam's own release asset
+    model = re.search(r"/crystalheeler/anycam/releases/download/([^/]+)/([^\s\"]+)", _docker)
+    pinned = re.search(r"^ARG YOLO_MODEL_SHA256=(\S+)", _docker, re.MULTILINE).group(1)
+    rel = _json.loads(_get(f"https://api.github.com/repos/crystalheeler/anycam/releases/tags/{model.group(1)}"))
+    if {a["name"]: a.get("digest") for a in rel["assets"]}.get(model.group(2)) == f"sha256:{pinned}":
+        ok(f"{model.group(2)} digest matches the release {model.group(1)}")
+    else:
+        fail(f"F1 {model.group(2)} digest differs from the release {model.group(1)}")
         good = False
     # base image: the multi-arch index has both platforms
     base = re.search(r"^ARG BUILD_FROM=(\S+)", _docker, re.MULTILINE)

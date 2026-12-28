@@ -11,6 +11,7 @@ This file holds no camera state and imports no other AnyCam file.
 anycam_motion.py keeps the zones in /data/motion.json (answer 17) and calls
 the functions here.
 """
+import re
 
 ZONE_MAX = 6                 # zones for each camera (requirement 8)
 ZONE_NAME_MAX = 40           # answer 7
@@ -24,6 +25,9 @@ ZONES: dict[str, dict] = {}  # camera_id -> {"zones": [...], "zones_only": bool}
 # Storage tab; kept in /data/recording_zones.json, newest REC_ZONES_MAX.
 REC_ZONES: dict[str, str] = {}
 REC_ZONES_MAX = 2000
+# 5.0.0 (C45): the labels at the end of a recording's name, "-animal,person" (anycam_labels.py)
+REC_LABEL_TAIL = r"-((?:animal|person|vehicle)(?:,(?:animal|person|vehicle))*)"
+REC_LABELS = re.compile(r"[-_]\d{6}(?:[-_]part\d+)?" + REC_LABEL_TAIL + "$")
 _MASKS: dict[tuple, list] = {}   # (camera_id, grid) -> [(zone, cells)], built once
 
 
@@ -205,9 +209,8 @@ def evaluate(camera_id: str, flags: bytes, grid: tuple, outside_pct: float,
 
 def rec_zone_for(filename: str) -> str | None:
     """The zone that started the recording in this file, if one did."""
-    import re
-    # 4.1.1: new files end -partNN, files before 4.1.1 _partNN
-    return REC_ZONES.get(re.sub(r"([-_]part\d+)?\.mp4$", "", filename))
+    # 4.1.1: new files end -partNN, files before 4.1.1 _partNN; 5.0.0: labels last
+    return REC_ZONES.get(re.sub(rf"([-_]part\d+)?({REC_LABEL_TAIL})?\.mp4$", "", filename))
 
 
 def best_pass(results: list[tuple[str | None, float, float]]) -> tuple[str | None, float] | None:

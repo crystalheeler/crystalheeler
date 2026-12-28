@@ -118,6 +118,8 @@ import anycam_disk
 from anycam_disk import disk_loop, disk_recording_allowed, disk_status
 import anycam_ha                                              # 4.4.0 (D10, D11)
 from anycam_ha import ha_event
+import anycam_labels                                          # 5.0.0 (C45)
+from anycam_labels import label_loop, labels_load, labels_recording_saved
 import anycam_feed                                            # 4.7.0 (C39, C40, C41)
 
 log = logging.getLogger("anycam")
@@ -285,7 +287,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "4.7.0-rc7"  # must match config.yaml
+CURRENT_VERSION = "5.0.0-rc1"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -348,9 +350,13 @@ CFG_STORAGE_ACTION       = ("stop" if os.environ.get("STORAGE_FULL_ACTION", "ove
                             else "overwrite")
 # 4.7.0 (C40, CrystalHeeler, 2026-12-17): a Home Assistant notification when a
 # feed sends no video for this long (off, or 5s to 24h; each camera can choose
-# its own in its cog menu), also sent to these notify services (mobile_app_x).
+# its own in its cog menu). 4.7.1: push also sends it to every phone and tablet
+# with the Home Assistant app.
 CFG_FEED_ALERT           = os.environ.get("FEED_ALERT_AFTER", "1min").strip().lower()
-CFG_FEED_NOTIFY          = os.environ.get("FEED_ALERT_NOTIFY", "").strip()
+CFG_FEED_PUSH            = os.environ.get("FEED_ALERT_PUSH", "false").lower() == "true"
+# 5.0.0 (C45, CrystalHeeler, 2026-12-28): Person, Animal and Vehicle labels in
+# the names of finished recordings (anycam_labels.py).
+CFG_LABELS               = os.environ.get("LABEL_RECORDINGS", "true").lower() == "true"
 
 MEDIA_DIR = Path(CFG_RECORDINGS)
 
@@ -2410,6 +2416,9 @@ async def main() -> None:
     # 3.6.0 (C14): recordings waiting to upload, then the uploader
     upload_load()
     asyncio.create_task(upload_worker())
+    # 5.0.0 (C45): recordings waiting for labels, then the labels
+    labels_load()
+    asyncio.create_task(label_loop())
     # C37: the storage warning, and Overwrite or Stop at the full limit
     asyncio.create_task(disk_loop())
     # 4.4.0 (D10, D11): the Home Assistant integration, discovery and its state push
@@ -2486,7 +2495,7 @@ async def main() -> None:
 
 
 # 3.0.0-rc1.1: give the other modules the names they take from this file.
-anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed)
+anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed, anycam_labels)
 
 if __name__ == "__main__":
     asyncio.run(main())

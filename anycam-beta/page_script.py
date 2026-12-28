@@ -987,9 +987,9 @@ async function _csFeedLoad(camId) {
   if (camId !== _csCamId || !d || !d.choices) return;
   sel.innerHTML = d.choices.map(c => '<option value="' + esc(c.value) + '">' + esc(c.label) + '</option>').join('');
   sel.value = d.alert;
-  document.getElementById('cs-feed-notify').textContent = (d.notify && d.notify.length)
-    ? 'Also sent to: ' + d.notify.map(n => 'notify.' + n).join(', ') + '.'
-    : 'Sent as a Home Assistant notification. To reach a phone too, add its notify service in the Configuration tab (Feed Lost Alert Notify Services).';
+  document.getElementById('cs-feed-notify').textContent = d.push
+    ? 'Also sent as a push notification to every phone and tablet with the Home Assistant app.'
+    : 'To get it on your phone too, turn on Push Notifications under Feed Lost Alert in the Configuration tab.';
 }
 async function csFeedSave() {
   const camId = _csCamId, sel = document.getElementById('cs-feed');
@@ -1552,7 +1552,7 @@ const SMART_CODEC_HELP = 'If this camera uses H.264+, H.265+ or Smart Codec, tur
 const NETWORK_HELP = 'The network between this device and the add-on is slow or losing data.';
 // 4.3.1 (B97): go2rtc sent no answer, so it had no video from the camera yet.
 const CAMERA_BUSY_HELP = 'The camera did not answer the add-on in time. It may be busy with another '
-                       + 'connection, or limit how often it is opened. The card tries again in 1 minute.';
+                       + 'connection, or limit how often it is opened.';
 const NO_VIDEO_HELP = 'Either the network between this device and the add-on is slow or losing data, '
                     + 'or the camera sends full pictures too rarely. ' + SMART_CODEC_HELP;
 async function _noVideoCause(el) {
@@ -1693,6 +1693,8 @@ function _liveModeFor(codec) {
 }     // VideoRTC: WebRTC, MSE when WebRTC cannot connect
 // 4.6.0 (C21): plain words; the owner found "Basic quality, converted" meaningless
 const SNAPSHOT_NOTE = " Showing the add-on's snapshots of this camera instead.";
+// 4.7.2 (B117): added when Enhanced View keeps trying (_liveAgainStart)
+const LIVE_AGAIN_NOTE = ' Live video comes back by itself as soon as it can.';
 const _qualityMemo = {};            // camId -> {pos, wait, at}: this page's last automatic level
 
 function _qualityChoices() {
@@ -1858,13 +1860,19 @@ async function _qualityGo(g, pos, auto, why, up) {
 function _qualityBack(g, reason) {
   const q = g.q;
   if (!q || q.back === null || q.back === q.pos || !q.levels[q.back]) return false;
+  // 4.7.2 (B117): that level gave no picture either (the camera is away). Until
+  // 4.7.1 the two took turns, several players a second.
+  if (q.skip[q.back]) return false;
   console.warn('[AnyCam] ' + _qualityLabel(q.levels[q.pos]) + ' gave no picture for ' + g.camId
                + ' (' + reason + ') — back to ' + _qualityLabel(q.levels[q.back]));
   q.skip[q.pos] = true;
   const back = q.back;
   q.back = null;
   _qualityGo(g, back, qualityChoice(g.camId) === 'auto',
-             _qualityLabel(q.levels[q.pos]) + ' gave no picture: ' + reason, false);
+             _qualityLabel(q.levels[q.pos]) + ' gave no picture: ' + reason, false)
+    // 4.7.2 (B117): that level is not available either (go2rtc restarting):
+    // this player has no watchdog left, so give up on it here.
+    .then(() => { if (_go2rtc === g && !g.played) _go2rtcFail(g.session, reason, false); });
   return true;
 }
 function _qualityMenu() {
@@ -2176,7 +2184,7 @@ function _readableLiveError(reason) {
     return "this browser cannot play this camera's video format";
   }
   if (/ICE|webrtc\/offer|webrtc\/answer/i.test(r)) return 'the live connection could not be set up';
-  if (/^no video within|^connection closed|^no answer|^go2rtc/i.test(r)) return r;
+  if (/^no video within|^no new picture|^connection closed|^no answer|^go2rtc/i.test(r)) return r;
   return 'the live stream did not start';
 }
 
@@ -2186,23 +2194,28 @@ async function _go2rtcStreamInfo(camId, profIdx) {
                           + '?profile=' + profIdx);
     return await r.json();
   } catch (e) {
-    return {ok: false, reason: 'no answer from the addon'};
+    return {ok: false, reason: 'no answer from the addon', retry: true};
   }
 }
 
 // Try to open Enhanced View on go2rtc. Returns true when this call handled
 // the session (playing, or the session was closed meanwhile); false means
 // the caller should use Basic quality.
-async function _go2rtcTryFocus(camId, cam, session) {
-  if (_go2rtcDeclined[camId]) return false;
-  if (!(await _go2rtcLoadPlayer())) return false;
+// again (4.7.2, B117): the state of _liveAgainStart when this is one of its
+// tries, behind the snapshots: no messages, and again.stop is set when a
+// later try cannot do better.
+async function _go2rtcTryFocus(camId, cam, session, again) {
+  const never = () => { _liveNever = session; if (again) again.stop = true; return false; };
+  if (_go2rtcDeclined[camId]) return never();
+  if (!(await _go2rtcLoadPlayer())) return never();
   if (session !== _focusSession) return true;
   let info = await _go2rtcStreamInfo(camId, 0);
   if (session !== _focusSession) return true;
   if (!info || !info.ok) {
     console.info('[AnyCam] live view not used for ' + camId + ': '
                  + ((info && info.reason) || 'no answer'));
-    return false;
+    if (again) again.reason = (info && info.reason) || 'no answer';
+    return info && !info.retry ? never() : false;
   }
   // 4.5.0 (C37): the camera's streams as quality levels. 3.0.1 (C10): an
   // H.265 stream in a browser that cannot play H.265 is no level here.
@@ -2217,8 +2230,8 @@ async function _go2rtcTryFocus(camId, cam, session) {
   if (!levels.length) {
     if (_isH265(info.codec) && !_browserPlaysH265()) {
       console.info('[AnyCam] live view not used for ' + camId + ': H.265 not playable here');
-      showToast(_h265Help() + SNAPSHOT_NOTE, true);
-      return false;
+      if (!again) showToast(_h265Help() + SNAPSHOT_NOTE, true);
+      return never();
     }
     // No level this browser plays: profile 0 as before; it fails, then Basic quality
   } else {
@@ -2230,16 +2243,24 @@ async function _go2rtcTryFocus(camId, cam, session) {
     if (levels[pos].profile !== 0) {
       info = await _go2rtcStreamInfo(camId, levels[pos].profile);
       if (session !== _focusSession) return true;
-      if (!info || !info.ok) return false;
+      if (!info || !info.ok) {
+        if (again) again.reason = (info && info.reason) || 'no answer';
+        return false;
+      }
     }
-    if (levels[0].profile !== 0 && _isH265(codec0) && !_browserPlaysH265())
+    if (!again && levels[0].profile !== 0 && _isH265(codec0) && !_browserPlaysH265())
       showToast("This browser cannot play H.265 video, so Enhanced View plays the camera's H.264 stream.", false);
-    _qualityReport(camId, null, levels[pos], choice === 'auto',
+    if (!again) _qualityReport(camId, null, levels[pos], choice === 'auto',
                    choice === 'auto' ? (pos ? 'opened on the level it last stepped down to' : 'opened on the best stream')
                                      : 'opened on the level chosen in the Quality menu');
   }
+  if (again) {
+    _go2rtcMount(camId, cam, info, session, false, q, again);
+    return true;
+  }
   _focusCamId  = camId;
   _focusEngine = 'go2rtc';
+  _focusLeaveStop();        // 4.7.4 (B118)
   await fetch(BASE + '/snap/focus/' + camId + '?engine=go2rtc',
               {method: 'POST'}).catch(() => {});
   if (session !== _focusSession) return true;
@@ -2249,11 +2270,14 @@ async function _go2rtcTryFocus(camId, cam, session) {
 
 // rtcOnly (3.7.3, B45): the second try, WebRTC and video only.
 // q (4.5.0, C37): the quality state, or null for a camera with no level.
-function _go2rtcMount(camId, cam, info, session, rtcOnly, q) {
+// again (4.7.2, B117): a try behind the snapshots, which stay in view until
+// the first picture (_liveAgainShow).
+function _go2rtcMount(camId, cam, info, session, rtcOnly, q, again) {
   const img  = document.getElementById('focus-img');
   const wrap = document.getElementById('focus-video');
-  img.style.display  = 'none';
+  if (!again) img.style.display = 'none';
   wrap.innerHTML     = '';
+  _liveAgainHide(wrap, !!again);
   wrap.style.display = 'block';
   const el = document.createElement('anycam-video');
   if (q && q.poster) el.anycamPoster = q.poster;     // 4.5.0 (C37): the last picture
@@ -2271,7 +2295,7 @@ function _go2rtcMount(camId, cam, info, session, rtcOnly, q) {
     codec: String(info.codec || cam.stream_codec || '').toUpperCase(),
     played: false, closes: 0, modes: [], errs: {},
     mode: 'connecting', lastFrames: 0, fps: null,
-    q: q || null, switching: false,
+    q: q || null, switching: false, again: again || null, still: 0, moved: false,
   };
   el.onanycam = (kind, value) => _go2rtcEvent(session, kind, value);
   wrap.appendChild(el);
@@ -2288,7 +2312,7 @@ function _go2rtcMount(camId, cam, info, session, rtcOnly, q) {
   _go2rtcWatchdog = setTimeout(watchdog, GO2RTC_FIRST_FRAME_MS);
   clearInterval(_go2rtcStatsTid);
   _go2rtcStatsTid = setInterval(() => _go2rtcStats(session), 1000);
-  _focusLoading(true);
+  if (!again) _focusLoading(true);
   _go2rtcUpdateInfo();
 }
 
@@ -2306,10 +2330,19 @@ function _go2rtcRetryWebRTC(session) {
   console.info('[AnyCam] no picture in Enhanced View for ' + g.camId + ' — trying WebRTC, video only');
   _liveFailReport(g.camId, 'enhanced view retry',
                   'no video within ' + (GO2RTC_FIRST_FRAME_MS / 1000) + ' s over MSE');
-  const camId = g.camId, cam = g.cam, info = {stream: g.stream, codec: g.codec}, q = g.q;
+  const camId = g.camId, cam = g.cam, info = {stream: g.stream, codec: g.codec}, q = g.q,
+        again = g.again;
   _go2rtcUnmount();
-  _go2rtcMount(camId, cam, info, session, true, q);
+  _go2rtcMount(camId, cam, info, session, true, q, again);
   return true;
+}
+
+// 4.7.2 (B117): the error among errs (mode -> text) that comes back on every
+// try, or ''. go2rtc also sends an error for every mode while the camera is
+// away ("streams: producer reconnecting"); until 4.7.1 that was remembered as
+// a codec error, and the camera had no live video until the page was reloaded.
+function _liveRepeats(errs) {
+  return Object.values(errs).find(e => /codecs? not (matched|supported)/i.test(String(e))) || '';
 }
 
 function _go2rtcEvent(session, kind, value) {
@@ -2333,6 +2366,8 @@ function _go2rtcEvent(session, kind, value) {
     const camId = g.camId, cam = g.cam;
     _liveRepair(camId, value).then(switched => {
       if (!switched || !_go2rtc || _go2rtc.session !== session) return;
+      // 4.7.2 (B117): behind the snapshots, the next try uses the repaired stream
+      if (_go2rtc.again) { _go2rtcFail(session, 'switching to an ffmpeg copy of the stream', false); return; }
       _go2rtcUnmount();
       _go2rtcTryFocus(camId, cam, session).then(ok => {
         if (!ok && session === _focusSession) _focusBasic(camId, cam, '', false);
@@ -2341,15 +2376,19 @@ function _go2rtcEvent(session, kind, value) {
   } else if (kind === 'error') {
     console.warn('[AnyCam] go2rtc: ' + value);
     // 4.6.1 (B112): MSE's "codecs not matched" started the MJPEG fallback
-    if (g.played || g.mode === 'MJPEG') return;   // VideoRTC recovers on its own once it has played
+    // Once it has played, VideoRTC reconnects; _liveLost (4.7.2) ends it when that brings nothing
+    if (g.played || g.mode === 'MJPEG') return;
     // go2rtc prefixes errors with the mode that failed ("mse: ...",
     // "webrtc/offer: ..."). A WebRTC failure alone is normal behind a VPN
     // while MSE keeps playing, so wait until every attempted mode has
     // failed. An error naming no mode is fatal.
     const failed = g.modes.find(m => value.startsWith(m));
     if (!failed) { _go2rtcFail(session, value || 'stream error', false); return; }
-    g.errs[failed] = true;
-    if (g.modes.length && g.modes.every(m => g.errs[m])) _go2rtcFail(session, value, true);
+    g.errs[failed] = value || 'stream error';
+    if (g.modes.length && g.modes.every(m => g.errs[m])) {
+      const repeats = _liveRepeats(g.errs);
+      _go2rtcFail(session, repeats || value, !!repeats);
+    }
   } else if (kind === 'close') {
     if (g.played) { g.mode = 'reconnecting'; _go2rtcUpdateInfo(); return; }
     if (++g.closes >= 2) _go2rtcFail(session, 'connection closed before the first frame', false);
@@ -2361,6 +2400,7 @@ function _go2rtcPlayed(g) {
   g.played = true;
   clearTimeout(_go2rtcWatchdog);
   _go2rtcWatchdog = null;
+  if (g.again) _liveAgainShow(g);        // 4.7.2 (B117)
   _focusLoading(false);
   _go2rtcUpdateInfo();
 }
@@ -2379,13 +2419,14 @@ function _go2rtcStats(session) {
   // The counter restarts when VideoRTC swaps MSE for WebRTC; skip that tick.
   g.fps = delta >= 0 ? delta : null;
   if (!g.played && _videoHasFrame(v)) _go2rtcPlayed(g);
+  if (_liveLost(g, delta)) return;   // 4.7.2 (B117)
   _qualitySample(g);                 // 4.5.0 (C37)
   _go2rtcUpdateInfo();
 }
 
 function _go2rtcUpdateInfo() {
   const g = _go2rtc;
-  if (!g) return;
+  if (!g || g.again) return;          // 4.7.2 (B117): the bar still describes the snapshots
   const infoEl = document.getElementById('focus-info');
   const v = g.el.video;
   const j = v && v.anycamJpeg;
@@ -2473,7 +2514,7 @@ function _go2rtcUnmount() {
     g.el.remove();
   }
   const wrap = document.getElementById('focus-video');
-  if (wrap) { wrap.innerHTML = ''; wrap.style.display = 'none'; }
+  if (wrap) { wrap.innerHTML = ''; wrap.style.display = 'none'; _liveAgainHide(wrap, false); }
   _liveSoundButton();   // 3.2.0 (C5): no live view, no sound button
   const img = document.getElementById('focus-img');
   if (img) img.style.display = '';
@@ -2485,7 +2526,97 @@ function _focusBasic(camId, cam, message, isError) {
   _qualityMenu();                          // 4.5.0 (C37): no menu in Basic quality
   _focusEngine = 'basic';
   if (message) showToast(message, !!isError);
+  _liveAgainStart(camId, cam);             // 4.7.2 (B117)
   _startFocusBasic(camId, cam);
+}
+
+/* ── 4.7.2 (B117): live video comes back by itself ───────────────────────
+ * Before, one failed start left Enhanced View on snapshots until it was
+ * closed and opened again: after a go2rtc restart, or when the camera was
+ * slow to answer. Now a new player starts behind the snapshots, after the
+ * waits in LIVE_AGAIN_WAITS_S and then once a minute, and takes their place
+ * at its first picture. It opens no more connections to the camera than
+ * a new open of Enhanced View. Tries stop when Enhanced View closes, and when the
+ * failure is of the kind that repeats (a codec this browser cannot play).
+ * A hidden page and an open zone window wait.
+ */
+const LIVE_AGAIN_WAITS_S = [5, 10, 20, 30, 60];
+const LIVE_LOST_S = 20;            // no new picture this long after it played: start over
+let _liveNever = -1;               // the session in which no later try can play
+let _liveAgain = null;             // {camId, cam, session, tries, t0, tid, stop, reason}
+
+// The player is laid out but not seen: display:none can keep a browser from decoding.
+function _liveAgainHide(wrap, on) {
+  wrap.style.position = on ? 'absolute' : '';
+  wrap.style.left = wrap.style.top = on ? '0' : '';
+  wrap.style.opacity = on ? '0' : '';
+  wrap.style.pointerEvents = on ? 'none' : '';
+}
+
+function _liveAgainStart(camId, cam) {
+  _liveAgainStop();
+  if (_go2rtcDeclined[camId] || _liveNever === _focusSession) return;
+  _liveAgain = {camId, cam, session: _focusSession, tries: 0, t0: Date.now(), tid: 0,
+                stop: false, reason: ''};
+  _liveAgainLater(_liveAgain);
+}
+
+function _liveAgainStop() {
+  if (_liveAgain) clearTimeout(_liveAgain.tid);
+  _liveAgain = null;
+}
+
+function _liveAgainLater(a) {
+  const wait = LIVE_AGAIN_WAITS_S[Math.min(a.tries, LIVE_AGAIN_WAITS_S.length - 1)];
+  clearTimeout(a.tid);
+  a.tid = setTimeout(() => _liveAgainTry(a), wait * 1000);
+}
+
+async function _liveAgainTry(a) {
+  if (_liveAgain !== a) return;
+  if (a.session !== _focusSession) { _liveAgainStop(); return; }
+  if (document.hidden || _zoneBusy()) { _liveAgainLater(a); return; }
+  a.tries++;
+  a.reason = '';
+  const mounted = await _go2rtcTryFocus(a.camId, a.cam, a.session, a);
+  if (_liveAgain !== a || mounted) return;      // mounted: _go2rtcPlayed or _go2rtcFail goes on
+  _liveAgainFailed(a, a.reason || 'live view is not available');
+}
+
+function _liveAgainFailed(a, reason) {
+  console.info('[AnyCam] live view try ' + a.tries + ' for ' + a.camId + ': ' + reason);
+  _liveFailReport(a.camId, a.stop ? 'enhanced view stop' : 'enhanced view again', reason);
+  if (a.stop) _liveAgainStop(); else _liveAgainLater(a);
+}
+
+// The first picture of a try: the player takes the snapshots' place.
+function _liveAgainShow(g) {
+  const a = g.again;
+  g.again = null;
+  _liveAgainStop();
+  clearTimeout(_focusTimer);
+  _focusEngine = 'go2rtc';                // ends the snapshot loop
+  _liveAgainHide(document.getElementById('focus-video'), false);
+  document.getElementById('focus-img').style.display = 'none';
+  _focusLeaveStop();                      // 4.7.4 (B118)
+  fetch(BASE + '/snap/focus/' + encodeURIComponent(g.camId) + '?engine=go2rtc',
+        {method: 'POST'}).catch(() => {});
+  _liveFailReport(g.camId, 'enhanced view back',
+                  'try ' + a.tries + ', ' + Math.round((Date.now() - a.t0) / 1000) + ' s on snapshots');
+  showToast('Live video is back.');
+}
+
+// Once a second, after the first picture. VideoRTC reconnects by itself, but
+// go2rtc forgets its streams when it restarts, and a connection can stay open
+// with no video on it. True when this ended the player.
+function _liveLost(g, delta) {
+  if (delta > 0) g.moved = true;
+  // moved: a browser that counts no pictures is not judged
+  if (!g.played || !g.moved || delta !== 0 || document.hidden
+      || g.switching || _zoneBusy()) { g.still = 0; return false; }
+  if (++g.still < LIVE_LOST_S) return false;
+  _go2rtcFail(g.session, 'no new picture for ' + LIVE_LOST_S + ' s', false);
+  return true;
 }
 
 // remember: true only for a failure that repeats on every open (see
@@ -2493,7 +2624,14 @@ function _focusBasic(camId, cam, message, isError) {
 function _go2rtcFail(session, reason, remember) {
   const g = _go2rtc;
   if (!g || g.session !== session) return;
-  if (_qualityBack(g, reason)) return;     // 4.5.0 (C37)
+  const again = g.again;                   // 4.7.2 (B117): a try behind the snapshots
+  if (again) {
+    if (remember) { _go2rtcDeclined[g.camId] = reason; again.stop = true; }
+    _go2rtcUnmount();
+    if (_liveAgain === again) _liveAgainFailed(again, reason);
+    return;
+  }
+  if (!g.played && _qualityBack(g, reason)) return;     // 4.5.0 (C37)
   console.warn('[AnyCam] live view failed for ' + g.camId + ': ' + reason
                + ' — snapshots');
   if (remember) _go2rtcDeclined[g.camId] = reason;
@@ -2503,7 +2641,8 @@ function _go2rtcFail(session, reason, remember) {
   const help = readable === 'this browser cannot play H.265 video' ? ' ' + _h265Help()
              : /^no video within/.test(readable) ? ' ' + _noVideoHelp(readable) : '';
   _focusBasic(g.camId, g.cam,
-                   "The camera's video did not start (" + readable + ').' + SNAPSHOT_NOTE + help, true);
+              "The camera's video " + (g.played ? 'stopped' : 'did not start') + ' (' + readable + ').'
+              + SNAPSHOT_NOTE + (remember ? '' : LIVE_AGAIN_NOTE) + help, true);
 }
 
 /* ── Enhanced View loading message (2.6.5) ───────────────────────────────
@@ -2851,10 +2990,13 @@ function _cardLiveEvent(camId, st, kind, value) {
     if (st.played || st.jpeg) return;   // VideoRTC recovers on its own once it has played
     const failed = st.modes.find(m => value.startsWith(m));
     if (!failed) { _cardLiveFail(camId, st, value || 'stream error', false); return; }
-    st.errs[failed] = true;
-    // Every mode failed: this browser cannot play the codec. That will not
-    // change during this page load.
-    if (st.modes.length && st.modes.every(m => st.errs[m])) _cardLiveFail(camId, st, value, true);
+    st.errs[failed] = value || 'stream error';
+    // Every mode failed. Only a codec this browser cannot play stays so
+    // during this page load (4.7.2, B117).
+    if (st.modes.length && st.modes.every(m => st.errs[m])) {
+      const repeats = _liveRepeats(st.errs);
+      _cardLiveFail(camId, st, repeats || value, !!repeats);
+    }
   } else if (kind === 'close') {
     if (!st.played && ++st.closes >= 2) _cardLiveFail(camId, st, 'connection closed before the first frame', false);
   }
@@ -2915,6 +3057,42 @@ let _focusCamId   = null;
 let _focusTimer   = null;
 let _focus4kWarnTimer = null;   // auto-dismiss timer for the 4K-fallback toast
 
+// 4.7.4 (B118): tell the add-on that no camera is in Enhanced View. Nothing
+// waits for the answer: with no connection the request can hang for minutes,
+// and Enhanced View stayed open, black, until it ended. Until the add-on
+// knows, that camera's card gets no new still pictures, so a lost request is
+// sent again, up to FOCUS_LEAVE_TRIES times or until Enhanced View opens.
+const FOCUS_LEAVE_TRIES = 20, FOCUS_LEAVE_TIMEOUT_MS = 5000, FOCUS_LEAVE_WAIT_MS = 3000;
+let _focusLeaveReq = null;      // {ctl, tid} while a leave request is on its way
+
+function _focusLeaveStop() {
+  const req = _focusLeaveReq;
+  _focusLeaveReq = null;
+  if (!req) return;
+  clearTimeout(req.tid);
+  if (req.ctl) req.ctl.abort();
+}
+
+function _focusLeave() {
+  _focusLeaveStop();
+  const req = _focusLeaveReq = {ctl: null, tid: 0};
+  let tries = 0;
+  const send = () => {
+    const ctl = req.ctl = new AbortController();
+    tries++;
+    req.tid = setTimeout(() => ctl.abort(), FOCUS_LEAVE_TIMEOUT_MS);
+    fetch(BASE + '/snap/focus', {method: 'DELETE', signal: ctl.signal})
+      .then(r => r.ok, () => false)
+      .then(ok => {
+        if (_focusLeaveReq !== req) return;
+        clearTimeout(req.tid);
+        if (ok || tries >= FOCUS_LEAVE_TRIES) { _focusLeaveReq = null; return; }
+        req.tid = setTimeout(send, FOCUS_LEAVE_WAIT_MS);
+      });
+  };
+  send();
+}
+
 async function openFocus(camId) {
   const cam = cameras.find(c => c.id === camId);
   // 3.4.0: also a WebRTC or WS-RTSP camera (status 'info'), which 3.2.0-rc1.0 plays
@@ -2931,6 +3109,7 @@ async function openFocus(camId) {
   if (await _go2rtcTryFocus(camId, cam, session)) return;
   if (session !== _focusSession) return;
   _focusEngine = 'basic';
+  _liveAgainStart(camId, cam);             // 4.7.2 (B117)
   _startFocusBasic(camId, cam);
 }
 
@@ -2947,18 +3126,21 @@ async function _startFocusBasic(camId, cam) {
   img.style.visibility = 'hidden';
   _focusLoading(true);
   // Out of focus mode on the add-on, so the card's picture loop serves this camera.
-  await fetch(BASE + '/snap/focus', {method: 'DELETE'}).catch(() => {});
+  _focusLeave();
   const infoEl = document.getElementById('focus-info');
   const name = esc(displayName(cam));
   let last = -1, frames = 0, t0 = performance.now(), fps = null, res = null, prevUrl = null;
   const draw = () => {
     infoEl.innerHTML = name + ' — <b>Snapshots:</b> ' + (res || '…') + ' · '
-                     + (fps !== null ? fps + ' fps' : 'measuring…');
-    infoEl.title = "Snapshots from the add-on, because this browser could not play "
-                 + "the camera's own video";
+                     + (fps !== null ? fps + ' fps' : 'measuring…')
+                     + (_liveAgain ? ' · trying live video again' : '');     // 4.7.2 (B117)
+    infoEl.title = _liveAgain
+      ? "Snapshots from the add-on, until the camera's own video plays again"
+      : "Snapshots from the add-on, because this browser could not play the camera's own video";
   };
   draw();
-  const live = () => _focusCamId === camId && session === _focusSession;
+  // 4.7.2 (B117): also over once live video is back
+  const live = () => _focusCamId === camId && session === _focusSession && _focusEngine === 'basic';
   const poll = () => {
     if (!live()) return;
     fetch(BASE + '/snapshot/' + encodeURIComponent(camId) + '?t=' + Date.now())
@@ -2974,6 +3156,7 @@ async function _startFocusBasic(camId, cam) {
           if (prevUrl) URL.revokeObjectURL(prevUrl);
           prevUrl = url;
           img.onload = () => {
+            if (!live()) return;
             if (img.naturalWidth) res = img.naturalWidth + 'x' + img.naturalHeight;
             img.style.visibility = '';
             _focusLoading(false);
@@ -3003,11 +3186,12 @@ async function closeFocus() {
   _focusSession++;          // any open still awaiting the server bails out
   _focusCamId  = null;
   _focusEngine = null;
+  _liveAgainStop();         // 4.7.2 (B117)
   _go2rtcUnmount();         // no-op unless live view was playing
   _feedFocusPaint();        // 4.7.0 (C39)
   clearTimeout(_focusTimer);
   clearTimeout(_focus4kWarnTimer);
-  await fetch(BASE + '/snap/focus', {method: 'DELETE'}).catch(() => {});
+  _focusLeave();            // 4.7.4 (B118): not waited for
   document.getElementById('focus-overlay').style.display = 'none';
   document.getElementById('focus-img').src = '';
   document.getElementById('focus-img').style.visibility = '';
@@ -3208,6 +3392,8 @@ function zonePanelDragStart(ev) {
     _zonePanelStore({left, top});
   };
 }
+
+function _zoneBusy() { return !!_ze; }      // 4.7.2 (B117)
 
 function _zoneTeardown() {
   if (_ze) clearTimeout(_ze.press);

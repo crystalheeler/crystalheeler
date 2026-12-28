@@ -10,6 +10,7 @@ a camera_discovery.py value at the moment of use, for the values that file
 replaces while it runs.
 """
 import logging
+import stat
 from aiohttp import web
 from pathlib import Path
 
@@ -48,9 +49,15 @@ async def api_storage_list(request: web.Request) -> web.Response:
         if not cam_dir.is_dir() or cam_dir.name == anycam_backup.COPY_FOLDER:
             continue       # 3.8.3 (C27): the settings copies are not recordings
         files = []
-        for f in sorted(cam_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
-            if f.is_file() and f.suffix in (".mp4", ".mkv", ".jpg", ".jpeg"):
-                st = f.stat()
+        for f in cam_dir.iterdir():
+            if f.suffix in (".mp4", ".mkv", ".jpg", ".jpeg"):
+                # 5.0.0 (C45): a file can get its labels, or be deleted, during the listing
+                try:
+                    st = f.stat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
                 files.append({
                     "name":     f.name,
                     "size_mb":  round(st.st_size / 1e6, 2),
@@ -58,6 +65,7 @@ async def api_storage_list(request: web.Request) -> web.Response:
                     "path":     str(f.relative_to(MEDIA_DIR)),
                     "zone":     anycam_zones.rec_zone_for(f.name),   # 3.4.0 (C17)
                 })
+        files.sort(key=lambda x: x["mtime"], reverse=True)
         folders.append({
             "folder":   cam_dir.name,
             "files":    files,
