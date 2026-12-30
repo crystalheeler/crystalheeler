@@ -171,6 +171,16 @@ def get_local_ip() -> str | None:
     return _own_ipv4() or anycam_net.first_private_ipv4()
 
 
+def _is_own_address(ip: str) -> bool:
+    """B120: an address of the computer AnyCam runs on.
+
+    The scan includes it, because a camera add-on there may serve video. But
+    other programs answer there too, so an open port alone is not a camera.
+    """
+    return bool(ip) and (ip == get_local_ip()
+                         or any(ip == a for _, a in anycam_net.interface_addresses()))
+
+
 # 4.4.7 (B110): pause before quiet hosts are checked again (ESP32 boards
 # recovered in under 5 s in testing; tests set this to 0).
 RECHECK_PAUSE_S = 3.0
@@ -1088,7 +1098,8 @@ def _scan_restore_removed(ip: str, saved: dict,
                           open_ports: set[int] | None = None) -> list[dict]:
     """Give back the cards of removed cameras on this address, without probing.
 
-    Only a card whose port this scan saw open comes back (B107).
+    Only a card whose port this scan saw open comes back (B107). On AnyCam's
+    own address an open port says nothing about a camera: it is probed (B120).
     """
     rem = [c for c in REMOVED_CAMERAS.values() if c.get("ip") == ip]
     if not rem:
@@ -1098,6 +1109,10 @@ def _scan_restore_removed(ip: str, saved: dict,
         for c in rem:
             REMOVED_CAMERAS.pop(c["id"], None)
         save_removed()
+        return []
+    if _is_own_address(ip):
+        log.info(f"  {ip}: this is Home Assistant's own address; its removed card is "
+                 f"not given back without a probe")
         return []
     out = []
     for c in rem:
@@ -1334,7 +1349,10 @@ async def _probe_host_port(ip: str, port: int, hostname: str,
 
     cid        = f"{ip}_{port}"
     prev_creds = prev.get("credentials")
-    prev_name  = prev.get("name", hostname)
+    own        = _is_own_address(ip)
+    # B120: a removed card on the own address is probed, not given back; keep its name
+    kept_name  = (REMOVED_CAMERAS.get(cid) or {}).get("name") if own else None
+    prev_name  = prev.get("name", kept_name or hostname)
     saved_u = saved_p = ""
     if prev_creds:
         try:
@@ -1500,6 +1518,10 @@ async def _probe_host_port(ip: str, port: int, hostname: str,
             log.info(f"  {cid}: no stream answered and no login was asked for; "
                      f"kept as it was (status {prev.get('status')})")
             return dict(prev)
+        if own and not _asked_for_login(host_meta):      # B120
+            log.info(f"  {cid}: Home Assistant's own address, no video plays and no login "
+                     f"was asked for; no card")
+            return None
         cam = base("RTSP", "", "needs_credentials")
         cam["requires_credentials"] = True
         return cam
@@ -1556,6 +1578,11 @@ async def _probe_host_port(ip: str, port: int, hostname: str,
             if url:
                 cam = base("RTSP", url, "ready")
                 return await _enrich_with_details(cam, url, "RTSP")
+
+        if own and not _asked_for_login(host_meta):      # B120
+            log.info(f"  {cid}: Home Assistant's own address, no video plays and no login "
+                     f"was asked for; no card")
+            return None
 
         wrtc = await loop.run_in_executor(_THREAD_POOL, probe_webrtc, ip, port)
         if wrtc:
@@ -2326,6 +2353,8 @@ async def run_scan() -> None:
                 continue
             ip = ssdp["ip"]
             if ip == gateway or ip in BLACKLIST:
+                continue
+            if _is_own_address(ip):     # B120: an announcement is not a video
                 continue
             # 2.4.0-rc2.6: also check PENDING_CAMERAS so we don't double-
             # add a card that was just published this scan but hasn't

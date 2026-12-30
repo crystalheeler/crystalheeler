@@ -4163,12 +4163,12 @@ try {
 _alertLinkMoved();        // 5.0.0-rc11: once the whole script has run; the player's part comes further down
 
 /* The follow-boxes: from the newest frame the AI checked, so they can trail
- * something fast. Dashed: it does not move. Off costs nothing. */
+ * something fast. Only around what moves. Off costs nothing. */
 function _aiBoxes(boxes, r) {
-  return (boxes || []).map(b => {
+  return (boxes || []).filter(b => b.active).map(b => {
     const x = b.box[0] * r.width, y = b.box[1] * r.height;
     const w = (b.box[2] - b.box[0]) * r.width, h = (b.box[3] - b.box[1]) * r.height;
-    return '<rect class="ai-' + esc(b.kind) + (b.active ? '' : ' ai-still') + '" x="' + x.toFixed(1)
+    return '<rect class="ai-' + esc(b.kind) + '" x="' + x.toFixed(1)
          + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + h.toFixed(1) + '"/>'
          + '<text x="' + x.toFixed(1) + '" y="' + Math.max(12, y - 4).toFixed(1) + '">'
          + esc((AI_KIND_NAME[b.kind] || b.kind) + ' ' + Math.round(b.score * 100) + '%') + '</text>';
@@ -4218,8 +4218,9 @@ document.addEventListener('resize', () => { if (_ze || _zoneShow) _zoneLayout();
  * Plays a recording and draws what the AI saw over it, from the small file
  * beside the video. The video is never changed. The AI checks a few frames a
  * second, so a box moves evenly between two checks and can trail something fast.
- * Orange: recognized and moving, this names the recording. Dashed: it stood still. */
-const PL_JOIN_S = 3, PL_HOLD_S = 0.6, PL_FIND_MS = 3000;
+ * A box: recognized and moving, this names the recording. What stood still gets none
+ * (CrystalHeeler, 2026-12-30); the file beside the video still has it. */
+const PL_JOIN_S = 1, PL_HOLD_S = 0.6, PL_FIND_MS = 3000;
 let _pl = null;          // {list, at, path, objs, wait}
 let _plBoxes = true;
 
@@ -4254,13 +4255,13 @@ function plMarks(objs) {
 function plSvg(objs, t, w, h) {
   return objs.map(o => {
     const f = plAt(o.finds, t);
-    if (!f) return '';
+    if (!f || !f[5]) return '';
     const name = AI_KIND_NAME[o.kind] || o.kind;
-    const text = name[0].toUpperCase() + name.slice(1) + ' ' + Math.round(f[0] * 100) + '%' + (f[5] ? '' : ', still');
+    const text = name[0].toUpperCase() + name.slice(1) + ' ' + Math.round(f[0] * 100) + '%';
     const x = f[1] * w, y = f[2] * h, bw = (f[3] - f[1]) * w, bh = (f[4] - f[2]) * h, tw = text.length * 7.4 + 10;
     const tx = Math.max(0, Math.min(w - tw, x - 1)), ty = y < 20 ? y + bh + 1 : y - 20;
     const n = v => v.toFixed(1);
-    return '<g class="' + (f[5] ? '' : 'pl-still') + '"><rect class="pl-b" x="' + n(x) + '" y="' + n(y) + '" width="' + n(bw)
+    return '<g><rect class="pl-b" x="' + n(x) + '" y="' + n(y) + '" width="' + n(bw)
          + '" height="' + n(bh) + '"/><rect class="pl-l" x="' + n(tx) + '" y="' + n(ty) + '" width="' + n(tw)
          + '" height="19"/><text x="' + n(tx + 5) + '" y="' + n(ty + 14) + '">' + esc(text) + '</text></g>';
   }).join('');

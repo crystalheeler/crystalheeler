@@ -8,16 +8,15 @@ and sleeps again. The motion engine of that camera rests meanwhile.
     motion          anycam_motion's own engine at the camera's sensitivity, and
                     small_motion(): something much smaller that keeps moving on
     looks           while nothing is awake, one whole frame a second of every camera:
-                    an object of a chosen kind that is somewhere else than in an
-                    earlier look wakes the AI too
+                    an object of a chosen kind that moved wakes the AI too
     wake            the AI looks first at a frame from just before the movement,
                     then at the newest ones, close up where the movement is
     anycam_tracker  follows each object from frame to frame
-    really moved    only when the picture changed where the object is (5.0.0-rc10): the
-                    box around a parked car or a sign wobbles too
-    judge           a followed object that moves, of a kind the user chose and where
-                    detection is set, is what a recording is made and named for
-    sleep           the object is gone, or there was nothing
+    moved           the picture changed where the object is; no distance, no size, no
+                    second look (5.0.0-rc12). Then it is followed until it is gone
+    judge           a followed object of a kind the user chose and where detection is
+                    set is what a recording is made and named for
+    sleep           the object is gone or has stood still for a minute, or there was nothing
 
 A recording with nothing of interest is a "raw detection": it goes to the camera's
 "Raw detections" folder, or is not made when that setting is off.
@@ -35,6 +34,7 @@ back: anycam_motion takes the ai_ functions it calls through NEEDS.
 """
 import asyncio
 import collections
+import copy
 import io
 import json
 import logging
@@ -55,7 +55,7 @@ import anycam_upload
 import anycam_zones
 from anycam_host import read_store, write_store
 from anycam_zones import RAW_FOLDER
-from anycam_tracker import KEEP_SCORE, MOVED_MIN, NEW_SCORE, SURE, Scene, Track, Tracker, _far, _mid, _size, iou
+from anycam_tracker import LOST_S, NEW_SCORE, REMEMBER_S, Scene, Track, Tracker, _mid, iou
 
 log = logging.getLogger("anycam")
 
@@ -75,22 +75,18 @@ BEFORE_S = 1.0            # the first look: the frame this long before the movem
 NOTHING_S = 4.0           # nothing found for this long, in at least ...
 NOTHING_LOOKS = 3         # ... so many looks: nothing is there
 GONE_S = 1.5              # an object not seen for this long is gone
-UNSURE_S = 20.0           # something, but never sure what: the AI gives up
 BUSY_S = 10.0             # not even NOTHING_LOOKS looks in this time: the AI is too busy to judge
-STILL_S = {"person": 60.0, "animal": 60.0}   # stopped this long: over ...
-STILL_THING_S = 10.0      # ... and a vehicle or thing
-POINTED_S = 2.5           # a find this soon, where the movement is, is what moved
+STILL_S = 60.0            # stands still this long: the recording ends, and moving starts the next one
 BEGIN_AGAIN_S = 5.0       # a recording that could not start is not tried at every frame
 SHOW_MIN = 0.33           # the close-up's smallest side, as a share of the picture
 IN_AREA_SHARE = 0.25      # this much of a box inside the detection area counts, or its feet
-BOXES_LATE_S = 0.7        # the player: a live frame reaches the AI this long after the recording has it
+BOXES_LATE_S = 0.2        # the player: a live frame reaches the AI this long after the recording has it
                           # (three cameras of a Lorex DVR on a Pi 4: 0.5 to 0.75 s)
 DRAWN_S = 2.0             # the player: the finds this long before it was known to move count as well
 LEAD_S = 4.0              # an object belongs to a file that ended this long before it was sure
 
 # the once-a-second looks (CrystalHeeler, 2026-12-30): the whole picture, and only movement wakes
 ROUND_S = 1.0
-ROUND_MOVED = 0.25        # this share of its own size away from where an earlier look saw it
 
 START_TIMEOUT_S = 180.0
 LOOK_TIMEOUT_S = 60.0
@@ -132,7 +128,7 @@ _WAKEUP: asyncio.Event | None = None
 def _cam(camera_id: str) -> dict:
     if camera_id not in _CAMS:
         _CAMS[camera_id] = {"ring": collections.deque(maxlen=RING), "awake": None, "looked": 0.0, "number": 0,
-                            "times": collections.deque(), "small": None, "muted": [], "round": None,
+                            "times": collections.deque(), "small": None, "muted": [], "round": None, "known": [],
                             "snap": None}
     return _CAMS[camera_id]
 
@@ -316,6 +312,28 @@ def ai_awake(camera_id: str) -> bool:
     return (_CAMS.get(camera_id) or {}).get("awake") is not None
 
 
+def _remembered(cam: dict, now: float) -> list[Track]:
+    """What moved here a moment ago: found again, it need not move again."""
+    out = []
+    for k in cam["known"]:
+        if k.moved_at is not None and now - k.seen <= REMEMBER_S:
+            k = copy.copy(k)                  # its boxes so far belong to the recording before
+            k.votes, k.log = dict(k.votes), []
+            out.append(k)
+    return out
+
+
+def _scene_before(cam: dict, t: float) -> Scene:
+    """The pictures from before the first look: those of the once-a-second looks, and the oldest frame kept."""
+    scene = Scene()
+    if cam["round"] is not None:
+        scene.pics = [p for p in cam["round"]["scene"].pics if p[0] < t]
+    taken, frame, _number = cam["ring"][0]
+    if taken < t and len(frame) == FRAME_BYTES and not any(p[0] >= taken for p in scene.pics):
+        scene.add(taken, _grey(frame, FRAME))
+    return scene
+
+
 def ai_motion(camera_id: str, ms: dict, now: float, there: tuple | None = None, by: str = "motion") -> bool:
     """Something moved: wake the AI. False: it cannot, the motion engine decides.
 
@@ -333,10 +351,10 @@ def ai_motion(camera_id: str, ms: dict, now: float, there: tuple | None = None, 
     # the frame from just before: what crossed the picture quickly is still in it
     first = min(cam["ring"], key=lambda f: abs(now - BEFORE_S - f[0]))
     cam["awake"] = {"t": now, "wall": time.time(), "box": box, "places": places, "by": by,
-                    "tracker": Tracker(setup.start_scores()), "looks": 0, "sent": 0, "last": now, "seen": False, "queue": [],
+                    "tracker": Tracker(setup.start_scores(), _remembered(cam, now)), "looks": 0, "sent": 0, "last": now, "seen": False, "queue": [],
                     "misses": 0, "done": 0, "first": first, "times": collections.deque(maxlen=8),
-                    "zone": ms.get("judge_zone") if by == "motion" else None, "parked": [],
-                    "scene": Scene(), "drawn": {}}
+                    "zone": ms.get("judge_zone") if by == "motion" else None,
+                    "scene": _scene_before(cam, first[0]), "drawn": {}}
     for other in _CAMS.values():
         other["round"] = None                 # the once-a-second looks stop everywhere, and begin afresh later
     if setup.SETTINGS["save_raw"]:
@@ -358,6 +376,7 @@ def _sleep(camera_id: str, why: str) -> None:
     if a is None:
         return
     now = time.monotonic()
+    cam["known"] = a["tracker"].tracks
     if cam["small"] is not None:
         cam["small"]["refs"].clear()
         cam["small"]["tracks"] = []
@@ -407,13 +426,7 @@ def _begin(camera_id: str, ms: dict, held: float, pending: bool) -> bool:
 
 def _active(track: Track, t: float) -> bool:
     """An object that moved, or stopped only a while ago. What never moved is part of the scene."""
-    return track.counts and track.moved_at is not None and t - track.moved_at <= STILL_S.get(track.kind, STILL_THING_S)
-
-
-def _pointed(a: dict, box: list) -> bool:
-    """Is this where the movement was?"""
-    inside = sum(_inside_box(x, y, [box[0] - .02, box[1] - .02, box[2] + .02, box[3] + .02]) for x, y in a["places"])
-    return inside >= max(1, 0.25 * len(a["places"]))
+    return track.moved_at is not None and t - track.moved_at <= STILL_S
 
 
 def _in_picture(found: list, view: list) -> list[list]:
@@ -438,31 +451,11 @@ def _grey(frame: bytes, size: tuple) -> Image.Image:
     return Image.frombuffer("L", size, frame[:size[0] * size[1]], "raw", "L", 0, 1)
 
 
-def _left(a: dict, finds: list, view: list, t: float) -> list[Track]:
-    """Vehicles from the frame before the movement whose place is empty now: they drove."""
-    gone = []
-    for k in list(a["parked"]):
-        if t <= k.first:
-            continue
-        seen_place = all(view[i] <= k.box[i] + .01 and view[i + 2] >= k.box[i + 2] - .01 for i in (0, 1))
-        if not seen_place:
-            continue
-        a["parked"].remove(k)
-        if not any(f[0] == "vehicle" and iou(f[2:6], k.box) > 0.3 for f in finds) and _changed(a, k.box):
-            k.need, k.moved_at = 1, k.first
-            gone.append(k)
-    return gone
-
-
-def _changed(a: dict, box: list) -> bool:
-    """Did the picture really change there? 5.0.0-rc10 (CrystalHeeler, 2026-12-30)."""
-    return not a["scene"].pics or a["scene"].changed(box)
-
-
 def _draw(ms: dict, a: dict, tracks: list[Track], here: list[Track], t: float) -> None:
     """Note this look's finds for the player: here = those that count."""
     for k in tracks:
-        k.log.append([t, k.score, k.box, False])
+        if k.shown == t:
+            k.log.append([t, k.score, k.box, False])
         a["drawn"][k.id] = k
     for k in here:
         for find in reversed(k.log):
@@ -487,43 +480,24 @@ def judged(camera_id: str, a: dict, t: float, found: list, view: list, frame: by
     if len(a["times"]) > 2:
         tracker.pace((a["times"][-1] - a["times"][0]) / (len(a["times"]) - 1))
     finds = _in_picture(found, view)
-    if t < a["t"] - 0.5 * BEFORE_S:           # from before the movement: only what is where it was
-        finds = [f for f in finds if _pointed(a, f[2:6])]
     sure = setup.start_scores()
     a["misses"] = 0 if any(f[1] >= sure.get(f[0], NEW_SCORE) for f in finds) else a["misses"] + 1
     if frame is not None:
         a["scene"].add(t, _grey(frame, FRAME))
-    tracks = tracker.update(t, finds, a["scene"] if a["scene"].pics else None)
-    for k in tracks:
-        if k.hits == 1 and t - a["t"] < POINTED_S and _pointed(a, k.box):
-            k.pointed = True
-            if k.score >= SURE and t < a["t"]:
-                if k.kind == "vehicle":
-                    a["parked"].append(k)     # a parked car looks the same: see _left
-                else:
-                    k.need = 1
-    # what is where the movement was moved, if the picture changed there. Not after a
-    # once-a-second look: that points at the object itself (5.0.0-rc10)
-    for k in tracker.tracks if a["by"] != "once-a-second look" else ():
-        if (k.pointed and k.moved_at is None and k.counts and (k.kind != "vehicle" or k.grew)
-                and t - k.seen <= GONE_S and _changed(a, k.box)):
-            k.moved_at = k.seen
-    left = _left(a, finds, view, t)
+    tracks = tracker.update(t, finds, a["scene"] if frame is not None else None)
     cells, wanted = watched_cells(camera_id), setup.SETTINGS["objects"]
-    here = [k for k in tracker.tracks if (_active(k, t) and t - k.seen <= max(GONE_S, 3 * tracker.gap) or k in left)
-            and k.best >= sure[k.kind] and k.kind in wanted and counts_here(k.box, cells)]
+    here = [k for k in tracker.tracks if _active(k, t) and t - k.seen <= max(GONE_S, 3 * tracker.gap)
+            and k.kind in wanted and counts_here(k.box, cells)]
     if here:
         a["seen"], a["last"] = True, now
         _recognized(camera_id, ms, a, here, now - t)
     _draw(ms, a, tracks, here, t)
     if here:
         return
-    unsure = any(not k.counts and t - k.seen < GONE_S for k in tracker.tracks)
-    awake = now - a["t"]
     if a["seen"]:
         if now - a["last"] >= GONE_S + tracker.gap:
             _sleep(camera_id, "the object is gone")
-    elif a["looks"] >= NOTHING_LOOKS and (awake >= UNSURE_S or (awake >= NOTHING_S and not unsure)):
+    elif a["looks"] >= NOTHING_LOOKS and now - a["t"] >= NOTHING_S:
         _sleep(camera_id, "nothing")
 
 
@@ -615,11 +589,10 @@ def _by_file(event: dict, spans: list[tuple]) -> list[list[str]]:
 
 def _save_boxes(camera_id: str, event: dict, parts: list[Path], start: float) -> None:
     """The box file of each part. start: when the first one begins."""
-    sure, wanted, cells = setup.start_scores(), setup.SETTINGS["objects"], watched_cells(camera_id)
+    wanted, cells = setup.SETTINGS["objects"], watched_cells(camera_id)
     wall = time.time() - time.monotonic() - BOXES_LATE_S
     tracks = [(k.kind, [[wall + t, *rest] for t, *rest in k.log]) for drawn in event["drawn"] for k in drawn.values()
-              if any(find[3] for find in k.log)
-              or (k.counts and k.best >= sure[k.kind] and k.kind in wanted and counts_here(k.box, cells))]
+              if any(find[3] for find in k.log) or (k.kind in wanted and counts_here(k.box, cells))]
     for path in parts:
         end = start + (anycam_boxes.video_seconds(path) or 0.0)
         anycam_boxes.write(path, anycam_boxes.objects_in(tracks, start, end))
@@ -864,7 +837,7 @@ def view_for(a: dict, t: float) -> list:
     if a["sent"] % 4 == 3:
         return WHOLE
     follow = [k.expected(t) for k in a["tracker"].tracks
-              if k.score >= KEEP_SCORE and (k.moved_at is not None or k.pointed or not k.counts)]
+              if k.moved_at is not None and t - k.shown <= LOST_S]
     if follow:
         return _around([min(b[0] for b in follow), min(b[1] for b in follow),
                         max(b[2] for b in follow), max(b[3] for b in follow)], 2.0)
@@ -967,15 +940,8 @@ async def _look_round(scanner: Scanner, camera_id: str, r: dict, frame: tuple) -
         round_judged(camera_id, r, taken, found, data)
 
 
-def _went(track: Track) -> bool:
-    """Is it somewhere else than in an earlier look? One that leapt must be found a third time."""
-    here, far = _mid(track.box), max(MOVED_MIN, ROUND_MOVED * _size(track.box))
-    return track.hits >= 2 and not track.leapt and any(
-        _far(here, _mid(b)) >= far for b in (track.begin, *track.recent[:-1]))
-
-
 def round_judged(camera_id: str, r: dict, t: float, found: list, frame: bytes | None = None) -> None:
-    """One once-a-second look's finds: an object that went somewhere else wakes the AI."""
+    """One once-a-second look's finds: an object that moved wakes the AI."""
     tracker, sure, wanted = r["tracker"], setup.start_scores(), setup.SETTINGS["objects"]
     if r["seen"] is not None:
         tracker.pace(max(ROUND_S, t - r["seen"]))
@@ -983,20 +949,18 @@ def round_judged(camera_id: str, r: dict, t: float, found: list, frame: bytes | 
     if frame is not None:
         r["scene"].add(t, _grey(frame, FRAME))
     cells = watched_cells(camera_id)
-    # only finds as sure as their kind needs: the box of a weaker one wobbles around what is parked
+    # only finds as sure as their kind needs: a fainter one starts nothing
     found = [f for f in found if f[1] >= sure[f[0]]]
-    gone = [k for k in tracker.update(t, _in_picture(found, WHOLE))
-            if _went(k) and k.kind in wanted and counts_here(k.box, cells) and _changed(r, k.box)]
-    if not gone:
+    moved = [k for k in tracker.update(t, _in_picture(found, WHOLE), r["scene"])
+             if k.moved_at == t and k.kind in wanted and counts_here(k.box, cells)]
+    if not moved:
         return
-    k, now, ms = max(gone, key=lambda k: k.score), time.monotonic(), anycam_motion._motion_state(camera_id)
-    log.debug(f"AI [{camera_id}]: a {k.kind} ({k.score:.0%}) moved between two once-a-second looks")
+    k, now, ms = max(moved, key=lambda k: k.score), time.monotonic(), anycam_motion._motion_state(camera_id)
+    log.debug(f"AI [{camera_id}]: a {k.kind} ({k.score:.0%}) moved, seen in a once-a-second look")
     if ms.get("detector_live"):
         ai_motion(camera_id, ms, now, (k.box, [_mid(k.box)]), "once-a-second look")
         return
     # no small stream: record, and the AI looks through the file afterward
-    for each in gone:
-        each.begin, each.recent = each.box, [each.box]
     ms["last_motion"] = now
     ms["judge_zone"] = _zone_of(camera_id, k.box)
     if not ms["recording"] and now - ms.get("ai_begun", float("-inf")) >= BEGIN_AGAIN_S:
@@ -1113,44 +1077,24 @@ def _file_moving(last: Image.Image, new: Image.Image) -> list | None:
 
 def recognized(pictures: list[list], cells: set[int] | None, wanted: list[str], sure: dict[str, float],
                scene: Scene | None = None, drawn: list | None = None) -> list[str]:
-    """What counts in a file's frames, each a list of finds [kind, score, x1, y1, x2, y2].
+    """What moved in a file's frames, each a list of finds [kind, score, x1, y1, x2, y2].
 
-    An object counts when it is found in 2 frames, as sure as its kind needs, or in
-    one when that is SURE as well. A vehicle
-    or thing that is in the same place in most of the file is parked, or lies there.
-    5.0.0-rc10: and only where the picture changed within SCENE_S; scene has a
-    picture for each entry of pictures. drawn is filled for the player.
+    The same rule as live. scene has a picture for each entry of pictures; drawn is filled for the player.
     """
-    out = set()
-    good = [[f for f in pic if f[0] in wanted and f[1] >= sure[f[0]] and counts_here(f[2:6], cells)] for pic in pictures]
-    moved = set()
-    for kind in wanted:
-        hits = 0
-        for n, finds in enumerate(good):
-            best = 0.0
-            for f in finds:
-                if f[0] != kind:
-                    continue
-                others = [p for m, p in enumerate(pictures) if m != n]
-                same = sum(any(o[0] == kind and iou(o[2:6], f[2:6]) > 0.5 for o in p) for p in others)
-                if kind not in STILL_S and others and same >= 0.5 * len(others):
-                    continue
-                if scene is not None and not scene.changed(f[2:6], n):
-                    continue
-                moved.add((n, kind, *f[2:6]))
-                best = max(best, f[1])
-            hits += (best > 0) + (best >= SURE)
-        if hits >= 2:
-            out.add(kind)
+    tracker, tracks, out = Tracker(sure), {}, set()
+    tracker.pace(FILE_GAP_S)
+    for n, finds in enumerate(pictures):
+        if scene is not None:
+            scene.at = n
+        for k in tracker.update(float(n), [f for f in finds if f[0] in wanted], scene):
+            here = _active(k, n) and counts_here(k.box, cells)
+            tracks[k.id] = k
+            if k.shown == n:
+                k.log.append([float(n), k.score, k.box, here])
+            if here:
+                out.add(k.kind)
     if drawn is not None:
-        tracker = Tracker(sure)
-        tracker.pace(FILE_GAP_S)
-        tracks = {}
-        for n, finds in enumerate(good):
-            for k in tracker.update(float(n), finds):
-                k.log.append([float(n), k.score, k.box, k.kind in out and (n, k.kind, *k.box) in moved])
-                tracks[k.id] = k
-        drawn += [(k.kind, k.log) for k in tracks.values() if k.hits >= 2 or any(find[3] for find in k.log)]
+        drawn += [(k.kind, k.log) for k in tracks.values()]
     return sorted(out)
 
 
@@ -1343,7 +1287,7 @@ async def api_ai_camera(request: web.Request) -> web.Response:
     a = cam["awake"]
     return web.json_response({"fps": _rate(cam, now), "boxes": [
         {"id": k.id, "kind": k.kind, "score": round(k.score, 2), "box": [round(v, 4) for v in k.box],
-         "active": _active(k, now)} for k in (a["tracker"].tracks if a else []) if k.counts and now - k.seen <= GONE_S]})
+         "active": _active(k, now)} for k in (a["tracker"].tracks if a else []) if now - k.shown <= GONE_S]})
 
 
 def add_ai_routes(app: web.Application) -> None:

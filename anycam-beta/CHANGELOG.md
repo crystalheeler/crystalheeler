@@ -1,3 +1,29 @@
+## 5.0.0-rc12
+
+One simple rule for movement, and boxes that stay on the right object.
+
+### Changed
+
+- **Anything recognized that moves counts, however little.** From then on it is followed until it is gone. What never moves never counts. The AI on live video, the once-a-second looks and recordings checked afterward all use this rule.
+- **The rules this replaces are gone:** how far something must move, how much it must grow, and in how many checks it must be found. One check at your confidence is enough.
+- **"Moved" still means that the picture changed** in at least 15% of the object's box, compared with the last 10 seconds. What another moving object covers is left out, so someone walking past chairs does not make the chairs move.
+- **A recording pauses when nothing has moved for 60 seconds,** for vehicles too (before: 10 seconds). It starts again when something moves.
+- **Something that moved is remembered for 60 seconds.** If the AI loses it and finds it again in the same place, it still counts.
+- **No more dashed boxes** around things that stand still, in the player and in live view.
+
+### Fixed
+
+- **Boxes jumped to pillars and other still things.** Finds far below your confidence could take a person's box along. Now they only continue an object for 2 seconds, and only in nearly the same place. After that they draw nothing.
+- **Boxes in the player glided slowly from one place to the next.** They now move between two checks only when these are at most 1 second apart.
+- **Boxes in the player ran about half a second ahead.**
+- **No more "homeassistant" card without a camera.** AnyCam also scans the computer it runs on, because a camera add-on there may serve video. When such an add-on ran without its camera, AnyCam asked for a password that nothing needed, and the card came back after Remove. On that computer, a card now appears only when video plays or a password is really asked for. A card you saved stays.
+
+### Known issues
+
+- **What really moves in place counts,** for example a flag that the AI takes for a person. A higher confidence for that type filters it out.
+- **Shadows, headlights or a door moving across something still** also change the picture there, so some wrong labels remain.
+- **While the AI is unsure of someone,** for example bent over or half hidden, no box is drawn.
+
 ## 5.0.0-rc11
 
 Two fixes. What AnyCam detects and records, and every setting, stay as they are.

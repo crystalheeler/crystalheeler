@@ -328,7 +328,6 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
 #pl-svg{{pointer-events:none}}
 .pl-b{{fill:none;stroke:var(--orange);stroke-width:2.5}}.pl-l{{fill:var(--orange)}}
 #pl-svg text{{fill:#14151a;font-size:13px;font-weight:600}}
-.pl-still .pl-b{{stroke:#dfe2ee;stroke-width:2;stroke-dasharray:6 5}}.pl-still .pl-l{{fill:#dfe2ee}}
 #pl-note{{position:absolute;left:10px;bottom:10px;max-width:calc(100% - 20px);background:rgba(0,0,0,.8);border-radius:8px;padding:7px 11px;font-size:.82rem}}
 #pl-big{{position:absolute;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;text-align:center;font-size:.9rem}}
 #pl-track{{position:relative;height:36px;margin:0 16px;display:flex;align-items:center}}
@@ -500,7 +499,6 @@ header h1{{cursor:pointer}}
 #ai-svg{{position:fixed;z-index:9001;pointer-events:none}}
 #ai-svg rect{{fill:none;stroke-width:2;stroke:#c792ea}}
 #ai-svg .ai-person{{stroke:#ffd34d}}#ai-svg .ai-animal{{stroke:#4cd964}}#ai-svg .ai-vehicle{{stroke:#4f8ef7}}
-#ai-svg .ai-still{{stroke-dasharray:4 4;opacity:.6}}
 #ai-svg text{{fill:#fff;font-size:13px;paint-order:stroke;stroke:#000;stroke-width:3px}}
 #ai-over-bar,#ai-miss-bar{{padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--orange);color:var(--orange);font-size:.82rem}}
 .nc-modal-inner{{width:min(460px,94vw)}}
