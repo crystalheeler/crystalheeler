@@ -50,10 +50,10 @@ import anycam_host
 from anycam_host import read_store, write_store             # 5.0.0-rc2
 import anycam_motion
 from anycam_motion import (
-    _MOTION, _motion_keeper, _motion_load, _motion_on_frame,
-    _motion_reset_prev, _motion_uses_snapshots, api_motion_all, api_motion_copy,
+    _MOTION, _cam_folder_name, _motion_keeper, _motion_load, _motion_on_frame,
+    _motion_reset_prev, _motion_save, _motion_uses_snapshots, api_motion_all, api_motion_copy,
     api_motion_restore, api_motion_settings, api_motion_status, api_motion_toggle,
-    api_motion_zones, motion_card_removed, recording_now, set_armed,
+    api_motion_zones, motion_card_removed, motion_recorders_off, recording_now, set_armed,
 )
 # 3.0.0-rc1.2 (E1): go2rtc.
 import anycam_go2rtc
@@ -122,6 +122,7 @@ from anycam_ha import ha_event
 import anycam_ai                                              # 5.0.0 (C48)
 import anycam_ai_alerts                                       # 5.0.0-rc9 (C50)
 import anycam_ai_setup
+import anycam_ignore                                          # 5.0.0 (C52)
 from anycam_ai import (
     FRAME as AI_FRAME, FRAME_GAP_S as AI_FRAME_GAP_S, ai_awake, ai_frame, ai_live, ai_loop, ai_motion,
     ai_ready, ai_recording_saved, ai_snapshot, ai_stream_ended,
@@ -186,8 +187,8 @@ class _RepeatFilter(logging.Filter):
         self._seen.clear()
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.levelno < logging.WARNING:
-            return True
+        if record.levelno < logging.WARNING or getattr(record, "every", False):
+            return True             # "every" (5.0.0-rc14): each lost recording has its own line
         try:
             message = record.getMessage()
         except (TypeError, ValueError):       # bad format arguments: leave as is
@@ -293,7 +294,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "5.0.0-rc13"  # must match config.yaml
+CURRENT_VERSION = "5.0.0-rc14"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -1893,6 +1894,7 @@ def make_app() -> web.Application:
     app.on_shutdown.append(_on_shutdown)
     app.router.add_get(   "/",                                    handle_index)
     anycam_ai.add_ai_routes(app)                                  # 5.0.0 (C48)
+    anycam_ignore.add_ignore_routes(app)                          # 5.0.0 (C52)
     anycam_ha.add_routes(app)                                     # 4.4.0 (D10, D11)
     anycam_feed.add_feed_routes(app)                                   # 4.7.0 (C39, C40, C41)
     app.router.add_get(   "/api/cameras",                         api_cameras)
@@ -2354,6 +2356,7 @@ async def _on_shutdown(app: web.Application) -> None:
             pass
 
     # ── 3. SIGTERM ffmpeg children, wait 3s, SIGKILL survivors ─────────────
+    motion_recorders_off()          # 5.0.0-rc14: none is replaced while AnyCam stops
     procs_to_kill = []
     for state in _SNAP.values():
         proc = state.get("proc")
@@ -2533,7 +2536,7 @@ async def main() -> None:
 
 
 # 3.0.0-rc1.1: give the other modules the names they take from this file.
-anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed, anycam_ai, anycam_ai_setup, anycam_ai_alerts)
+anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed, anycam_ai, anycam_ai_setup, anycam_ai_alerts, anycam_ignore)
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -1,3 +1,27 @@
+## 5.0.0-rc14
+
+Ignore what the AI gets wrong, and no more lost recordings.
+
+### Added
+
+- **Ignore something the AI gets wrong, such as a flag it takes for a person.** Play a recording, click the wrong box and choose Ignore. That type, at about that size and in that spot, no longer counts on that camera: no recording, no name and no alert because of it. Everything else there still counts. The player also hides its box in older recordings; their names stay.
+- **"Ignored" in each camera's settings** lists what you ignored, with a small picture. "Show on picture" shows where it is. Remove makes it count again. Up to 30 for each camera. Copies of the settings include the list, without the small pictures.
+
+### Fixed
+
+- **Recordings were lost when the recorder was slow.** If the program that writes the file took no video for 5 seconds, AnyCam gave up on it but went on showing REC. Now up to 64 MB of video per camera wait in memory until it catches up, about 40 seconds of 4K.
+- **A recorder that stops is replaced.** If it ends by itself, or stands still until the 64 MB are full, AnyCam starts another one and the recording goes on, sometimes in a second file. After three failures in a row it gives up, and the next movement starts a new recording.
+- **A camera that announces sound but sends none** no longer costs the recording. It is saved without sound.
+- **A slow recorder has 60 seconds to finish its file** (before: 15). If something moves again meanwhile, the same recording goes on.
+- **A lost recording is named in the log,** each one on its own line, and the card no longer shows REC. A file that is not complete is named too.
+- **"No file was written" was logged for recordings that were saved.** Two parts of AnyCam finished the same recording at the same moment. Now only one does.
+
+### Known issues
+
+- A real person of about the same size in the same spot as something ignored is ignored too, until they step away. Someone who only ever stands there is missed.
+- One Ignore covers most of what a flag in the wind does, not always all of it. If it shows up again, ignore that box too.
+- With Save Raw Detections on, movement at an ignored spot can still leave a video in Raw detections.
+
 ## 5.0.0-rc13
 
 A camera that adjusts its brightness no longer makes parked vehicles move.

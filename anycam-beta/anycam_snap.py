@@ -1462,12 +1462,13 @@ STDERR_KEEP_CHARS = 600      # of an ffmpeg's messages, for its one log line
 STDERR_NOTE_S = 60.0         # at most one debug line this often while it runs
 
 
-async def _drain_stderr(proc: object, label: str) -> None:
+async def _drain_stderr(proc: object, label: str) -> str | None:
     """
     Drain ffmpeg stderr to prevent OS pipe buffer deadlock.
     Logs collected lines on exit and auto-detects:
       - v4l2m2m / vaapi hardware decoder unavailability
       - Hikvision H.265+ (Multi-layer HEVC) incompatibility
+    Returns what it logged (5.0.0-rc14: a recording looks for a sound track without sound).
     """
     # 5.0.0-rc2: the first messages only, up to what the log line below shows.
     # Before, every message of a stream that ran for days stayed in memory.
@@ -1509,7 +1510,7 @@ async def _drain_stderr(proc: object, label: str) -> None:
     except Exception:
         pass
     if not lines:
-        return
+        return None
     joined = " | ".join(lines)[:STDERR_KEEP_CHARS]
     # Strip credentials from RTSP URLs before logging — ffmpeg includes the
     # full authenticated URL in its error messages (SigRev-1 item 4).
@@ -1564,6 +1565,7 @@ async def _drain_stderr(proc: object, label: str) -> None:
                 # Flag was already on but we just saw another error — reset
                 # the clean-run counter so we don't prematurely clear the flag.
                 cam["clean_runs_since_fflags"] = 0
+    return joined
 
 
 async def _try_hevc_plus_fallback(camera_id: str, camera: dict,

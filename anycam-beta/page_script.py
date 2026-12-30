@@ -977,7 +977,7 @@ function _kfStart(g) {
  * With zones the slider is the part outside them, and it is hidden while the
  * camera detects in zones only. */
 const CS_TAB = ' (See App Settings Config Tab)';   // a value that comes from there
-const CS_INFO = ['m', 'z', 'r', 'f'];
+const CS_INFO = ['m', 'z', 'i', 'r', 'f'];
 
 function csInfo(key) {
   for (const k of CS_INFO) {
@@ -1001,6 +1001,7 @@ async function openCamSettings(camId) {
   document.getElementById('cam-settings-modal').classList.add('open');
   await _csLoad(true);
   _csFeedLoad(camId);                 // 4.7.0 (C40)
+  _csIgnLoad(camId);                  // 5.0.0 (C52)
   clearInterval(_csTimer);
   _csTimer = setInterval(() => _csLoad(false), 3000);
 }
@@ -1047,6 +1048,64 @@ function _csFill(d) {
   document.getElementById('cs-global').style.display = off ? '' : 'none';
   document.getElementById('cs-cog').classList.toggle('cog-locked', off);
   _csZonesFill(d, off);
+}
+
+/* 5.0.0 (C52): what is ignored on this camera. Remove and Undo work at once. */
+let _csIgn = null;                 // {camera, items, gone: {id: item}, show}
+
+async function _csIgnLoad(camId) {
+  _csIgn = {camera: camId, items: [], gone: {}, show: false};
+  _csIgnRender();
+  try {
+    const d = await (await fetch(BASE + '/api/ignored?camera=' + encodeURIComponent(camId))).json();
+    if (camId !== _csCamId || !d.items) return;
+    _csIgn.items = d.items;
+    _csIgnRender();
+  } catch (e) { document.getElementById('cs-error').textContent = 'Could not load what is ignored: ' + e; }
+}
+
+// "Porch-20261231-101500" -> "10:15 AM recording, 12/31"
+function ignFrom(rec) {
+  const m = /-\d{4}(\d\d)(\d\d)-(\d\d)(\d\d)\d\d$/.exec(rec || '');
+  if (!m) return '';
+  return 'From the ' + (m[3] % 12 || 12) + ':' + m[4] + (m[3] < 12 ? ' AM' : ' PM') + ' recording, ' + +m[1] + '/' + +m[2];
+}
+
+function _csIgnRender() {
+  const g = _csIgn, here = g.items.filter(i => !g.gone[i.id]), show = document.getElementById('cs-ign-show');
+  const pic = document.getElementById('cs-ign-pic'), cap = k => ignName(k)[0].toUpperCase() + ignName(k).slice(1);
+  if (!here.length) g.show = false;
+  show.style.display = here.length ? '' : 'none';
+  show.textContent = g.show ? 'Hide picture' : 'Show on picture';
+  show.setAttribute('aria-expanded', String(g.show));
+  document.getElementById('cs-ign').innerHTML = g.items.map(i => g.gone[i.id]
+    ? '<div class="ign"><span></span><span>' + esc(cap(i.kind)) + ' counts here again.</span>'
+      + '<button class="btn btn-ghost btn-sm" onclick="csIgnSet(' + jsArg(i.id) + ',true)">Undo</button></div>'
+    : '<div class="ign">' + (i.pic ? '<img alt="" src="' + esc(i.pic) + '">' : '<i></i>') + '<span>'
+      + (g.show ? here.indexOf(i) + 1 + '. ' : '') + esc(cap(i.kind)) + '<small>' + esc(ignFrom(i.rec)) + '</small></span>'
+      + '<button class="btn btn-ghost btn-sm" onclick="csIgnSet(' + jsArg(i.id) + ',false)">Remove</button></div>').join('')
+    || '<div class="cs-help">Nothing is ignored. To ignore something, play a recording and click the wrong box.</div>';
+  pic.style.display = g.show ? '' : 'none';
+  if (g.show && !pic.querySelector('img')) {
+    pic.innerHTML = '<img alt="The camera now" src="' + BASE + '/snapshot/' + encodeURIComponent(g.camera) + '?t=' + Date.now() + '"><div></div>';
+  } else if (!g.show) pic.innerHTML = '';
+  if (g.show) {
+    pic.querySelector('div').innerHTML = here.map((i, n) => '<i style="left:' + i.box[0] * 100 + '%;top:' + i.box[1] * 100
+      + '%;width:' + (i.box[2] - i.box[0]) * 100 + '%;height:' + (i.box[3] - i.box[1]) * 100 + '%"><span>' + (n + 1) + '</span></i>').join('');
+  }
+}
+
+function csIgnShow() { _csIgn.show = !_csIgn.show; _csIgnRender(); }
+
+async function csIgnSet(id, back) {
+  const g = _csIgn;
+  document.getElementById('cs-error').textContent = '';
+  try {
+    if (back) await ignAsk('POST', {camera: g.camera, back: id});
+    else await ignAsk('DELETE', {camera: g.camera, id});
+    if (back) delete g.gone[id]; else g.gone[id] = true;
+  } catch (e) { document.getElementById('cs-error').textContent = 'Not saved: ' + e.message; }
+  if (g === _csIgn) _csIgnRender();
 }
 
 /* 4.7.0 (C40): the feed-lost alert. Saved when it changes, also while the
@@ -4269,6 +4328,50 @@ function plMarks(objs) {
   return out;
 }
 
+/* 5.0.0 (C52): Ignore. A click on a box asks; from then on that type, at about that size and in
+ * that spot, does not count on this camera (anycam_ignore.py). The player hides such boxes in
+ * older recordings too, by the same rule; the files keep what they say. */
+const IGN_NAME = {carried: 'carried object', sports: 'sports item', electronics: 'electronic device'};
+const PL_TAP = 44;                  // a box is at least this large under a finger
+const ignName = kind => IGN_NAME[kind] || kind;
+
+function ignOver(a, b) {
+  const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+  if (w <= 0 || h <= 0) return 0;
+  const size = q => (q[2] - q[0]) * (q[3] - q[1]);
+  return w * h / (size(a) + size(b) - w * h);
+}
+
+// what was seen, without what is ignored
+function ignSift(objs, ign) {
+  if (!objs || !ign || !ign.items.length) return objs;
+  return objs.map(o => ({...o, finds: o.finds.map(f => f[6] && ign.items.some(
+    i => i.kind === o.kind && ignOver(i.box, f.slice(2, 6)) >= ign.share) ? [...f.slice(0, 6), 0] : f)}));
+}
+
+async function ignAsk(method, asked) {
+  const get = method !== 'POST';
+  const r = await fetch(BASE + '/api/ignored' + (get ? '?' + new URLSearchParams(asked) : ''),
+    get ? {method} : {method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(asked)});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+
+// the smallest box under this point: {kind, box}, or null
+function plBoxAt(objs, t, x, y, w, h) {
+  let best = null;
+  for (const o of objs) {
+    const f = plAt(o.finds, t);
+    if (!f || !f[5]) continue;
+    const bw = (f[3] - f[1]) * w, bh = (f[4] - f[2]) * h;
+    const rx = Math.max(0, PL_TAP - bw) / 2, ry = Math.max(0, PL_TAP - bh) / 2;
+    if (x < f[1] * w - rx || x > f[3] * w + rx || y < f[2] * h - ry || y > f[4] * h + ry) continue;
+    if (!best || bw * bh < best.size) best = {kind: o.kind, box: f.slice(1, 5), size: bw * bh};
+  }
+  return best;
+}
+
 function plSvg(objs, t, w, h) {
   return objs.map(o => {
     const f = plAt(o.finds, t);
@@ -4293,6 +4396,11 @@ function _plDraw() {
   const r = v.getBoundingClientRect();
   svg.setAttribute('viewBox', '0 0 ' + (r.width || 1) + ' ' + (r.height || 1));
   svg.innerHTML = _plBoxes && _pl.objs && !_pl.bad ? plSvg(_pl.objs, t, r.width, r.height) : '';
+  if (_pl.ask) {
+    const b = _pl.ask.box;
+    svg.innerHTML += '<rect class="pl-b pl-sel" x="' + b[0] * r.width + '" y="' + b[1] * r.height
+      + '" width="' + (b[2] - b[0]) * r.width + '" height="' + (b[3] - b[1]) * r.height + '"/>';
+  }
 }
 function _plLoop() {
   if (!_pl) return;
@@ -4311,6 +4419,104 @@ function _plState() {
     + '%;width:' + Math.max(0.6, (Math.min(m[1], len) - m[0]) / len * 100).toFixed(2) + '%"></i>').join('') : '';
   _plEl('prev').disabled = _pl.at <= 0;
   _plEl('next').disabled = _pl.at < 0 || _pl.at >= _pl.list.length - 1;
+  _plHint();
+}
+
+function _plHint() {
+  const pl = _pl, asking = !!pl.ask, marks = pl.objs ? plMarks(pl.objs).length : 0;
+  _plEl('ask').style.display = asking ? '' : 'none';
+  _plEl('box').classList.toggle('pl-asking', asking);
+  for (const id of ['hint', 'track', 'ctl']) _plEl(id).style.display = asking ? 'none' : '';
+  let html = '';
+  if (pl.told) {
+    html = '<span>' + esc(ignName(pl.told.kind)[0].toUpperCase() + ignName(pl.told.kind).slice(1)) + ' ignored here.</span>'
+      + '<button onclick="plIgnoreUndo()">Undo</button><button onclick="plIgnoreList()">See the list</button>';
+  } else if (pl.error) html = '<span>' + esc(pl.error) + '</span>';
+  else if (pl.ign && pl.ign.camera && _plBoxes && !pl.bad) {
+    if (marks) html = 'Click a wrong box to ignore it.';
+    else if (plMarks(pl.raw || []).length) html = 'Everything recognized here is ignored.';
+  }
+  if (_plEl('hint').innerHTML !== html) _plEl('hint').innerHTML = html;
+}
+
+function _plUnder(e) {
+  const pl = _pl, v = _plEl('video'), r = v.getBoundingClientRect();
+  if (!pl || pl.ask || pl.bad || !_plBoxes || !pl.objs || !pl.ign || !pl.ign.camera) return null;
+  return plBoxAt(pl.objs, v.currentTime || 0, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+}
+
+function plOver(e) { _plEl('video').classList.toggle('pl-hit', !!_plUnder(e)); }
+
+// a click on a box asks, anywhere else plays or pauses
+function plTap(e) {
+  if (!_pl || _pl.ask) return;
+  const under = _plUnder(e);
+  if (!under) { plToggle(); return; }
+  _plEl('video').pause();
+  _pl.ask = under;
+  _pl.told = _pl.error = null;
+  const cam = cameras.find(c => c.id === _pl.ign.camera), kind = ignName(under.kind), a = /^[aeiou]/.test(kind) ? 'An ' : 'A ';
+  _plEl('ask-title').textContent = 'Ignore this ' + kind + ' here?';
+  _plEl('ask-text').textContent = a + kind + ' of about this size in this spot on ' + (cam ? displayName(cam) : _pl.ign.camera)
+    + " won't count any more: no recording and no alert because of it. Everything else still counts.";
+  _plEl('ask-care').textContent = 'Careful: a real ' + kind + ' of about this size in this spot can be ignored too, until '
+    + (under.kind === 'person' ? 'they step' : 'it moves') + " away. AnyCam can't tell them apart.";
+  _plEl('ask-yes').textContent = 'Ignore ' + kind + ' here';
+  _plEl('ask-yes').disabled = false;
+  _plEl('ask-error').textContent = '';
+  _plState();
+  _plEl('ask-no').focus({preventScroll: true});
+  _plEl('ask-btns').scrollIntoView({block: 'nearest'});
+}
+
+function plIgnoreNo() { if (_pl) { _pl.ask = null; _plState(); } }
+
+// a small picture of it for the list; without one the list still works
+function _plPic(box) {
+  try {
+    const v = _plEl('video'), c = document.createElement('canvas'), W = v.videoWidth, H = v.videoHeight;
+    const side = Math.max((box[2] - box[0]) * W, (box[3] - box[1]) * H) * 1.15;
+    c.width = c.height = 96;
+    c.getContext('2d').drawImage(v, (box[0] + box[2]) / 2 * W - side / 2, (box[1] + box[3]) / 2 * H - side / 2, side, side, 0, 0, 96, 96);
+    return c.toDataURL('image/jpeg', .8);
+  } catch (e) { return null; }
+}
+
+function _plIgnored(pl, d) {
+  pl.ign = d;
+  pl.objs = ignSift(pl.raw, d);
+}
+
+async function plIgnore() {
+  const pl = _pl, ask = pl && pl.ask;
+  if (!ask) return;
+  _plEl('ask-yes').disabled = true;
+  try {
+    const d = await ignAsk('POST', {path: pl.path, kind: ask.kind, box: ask.box, pic: _plPic(ask.box)});
+    _plIgnored(pl, d);
+    pl.told = {id: d.added, kind: ask.kind};
+    pl.ask = null;
+  } catch (e) {
+    if (_pl === pl) { _plEl('ask-error').textContent = 'Not saved: ' + e.message; _plEl('ask-yes').disabled = false; }
+    return;
+  }
+  if (_pl === pl) _plState();
+}
+
+async function plIgnoreUndo() {
+  const pl = _pl;
+  if (!pl || !pl.told) return;
+  try {
+    _plIgnored(pl, await ignAsk('DELETE', {camera: pl.ign.camera, id: pl.told.id}));
+    pl.told = null;
+  } catch (e) { pl.told = null; pl.error = 'Not undone: ' + e.message; }
+  if (_pl === pl) _plState();
+}
+
+function plIgnoreList() {
+  const cam = _pl && _pl.ign.camera;
+  playerClose();
+  if (cam) openCamSettings(cam);
 }
 
 function _plNote(text) {
@@ -4331,7 +4537,8 @@ function _plShow() {
 
 // list: the paths of the files around it, for Previous and Next
 async function playerOpen(path, list) {
-  const pl = _pl = {list: list || [], at: (list || []).indexOf(path), path, objs: null, bad: false, drag: false};
+  const pl = _pl = {list: list || [], at: (list || []).indexOf(path), path, objs: null, bad: false, drag: false,
+                    raw: null, ign: null, ask: null, told: null, error: null};
   _plShow();
   const v = _plEl('video'), q = 'path=' + encodeURIComponent(path);
   _plEl('name').textContent = _plEl('name').title = path.split('/').pop();
@@ -4348,7 +4555,14 @@ async function playerOpen(path, list) {
     if (r.ok) objs = (await r.json()).objects;
   } catch (e) { /* plays without */ }
   if (_pl !== pl) return;
-  pl.objs = objs;
+  pl.raw = pl.objs = objs;
+  if (objs) {
+    try {
+      const d = await ignAsk('GET', {path});
+      if (_pl !== pl) return;
+      _plIgnored(pl, d);
+    } catch (e) { if (_pl !== pl) return; }    // plays with every box
+  }
   _plNote(!objs ? 'No boxes were saved for this recording.'
     : plMarks(objs).length ? '' : 'The AI recognized nothing that moved here.');
   _plState();
@@ -4387,6 +4601,7 @@ function plStep(d) {
 }
 function plToggle() {
   const v = _plEl('video');
+  if (_pl) _pl.told = _pl.error = null;
   if (!v.paused) v.pause();
   else { const go = v.play(); if (go) go.catch(() => {}); }
 }
@@ -4419,7 +4634,7 @@ async function openRecording(name) {
   }
 }
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && _pl) playerClose(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && _pl) { if (_pl.ask) plIgnoreNo(); else playerClose(); } });
 function plMeta(v) {                     // the video element's own events, from the page
   if (!_pl) return;
   if (!v.videoWidth) { _plFailed(); return; }      // it would play the sound only

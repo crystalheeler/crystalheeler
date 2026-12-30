@@ -50,6 +50,7 @@ from PIL import Image, ImageChops, ImageStat
 import anycam_ai_alerts
 import anycam_ai_setup as setup
 import anycam_boxes
+import anycam_ignore
 import anycam_motion
 import anycam_upload
 import anycam_zones
@@ -479,7 +480,7 @@ def judged(camera_id: str, a: dict, t: float, found: list, view: list, frame: by
     tracker = a["tracker"]
     if len(a["times"]) > 2:
         tracker.pace((a["times"][-1] - a["times"][0]) / (len(a["times"]) - 1))
-    finds = _in_picture(found, view)
+    finds = anycam_ignore.left(camera_id, _in_picture(found, view))
     sure = setup.start_scores()
     a["misses"] = 0 if any(f[1] >= sure.get(f[0], NEW_SCORE) for f in finds) else a["misses"] + 1
     if frame is not None:
@@ -951,7 +952,7 @@ def round_judged(camera_id: str, r: dict, t: float, found: list, frame: bytes | 
     cells = watched_cells(camera_id)
     # only finds as sure as their kind needs: a fainter one starts nothing
     found = [f for f in found if f[1] >= sure[f[0]]]
-    moved = [k for k in tracker.update(t, _in_picture(found, WHOLE), r["scene"])
+    moved = [k for k in tracker.update(t, anycam_ignore.left(camera_id, _in_picture(found, WHOLE)), r["scene"])
              if k.moved_at == t and k.kind in wanted and counts_here(k.box, cells)]
     if not moved:
         return
@@ -1122,7 +1123,7 @@ async def _scan_file(camera_id: str, path: Path, job: FileLook) -> list[str]:
                 x, y, right, low = view
                 finds += [[f[0], f[1], x + f[2] * (right - x), y + f[3] * (low - y),
                            x + f[4] * (right - x), y + f[5] * (low - y)] for f in await job.ask(frame, view)]
-            pictures.append(finds)
+            pictures.append(anycam_ignore.left(camera_id, finds))
     finally:
         if proc.returncode is None:
             proc.kill()

@@ -317,8 +317,8 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
 .stor-play svg{{width:14px;fill:currentColor}}
 .stor-play:hover{{background:#1f4fc0}}
 #pl-overlay{{position:fixed;inset:0;z-index:9400;background:rgba(5,6,9,.92);display:flex;align-items:center;justify-content:center;padding:14px}}
-#pl-box{{--ar:1.7778;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;width:100%;
-  max-width:max(280px,min(1280px,calc((100vh - 170px)*var(--ar))));max-width:max(280px,min(1280px,calc((100dvh - 170px)*var(--ar))))}}
+#pl-box{{--ar:1.7778;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden auto;width:100%;max-height:100%;
+  max-width:max(280px,min(1280px,calc((100vh - 210px)*var(--ar))));max-width:max(280px,min(1280px,calc((100dvh - 210px)*var(--ar))))}}
 #pl-top{{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 14px}}
 #pl-name{{flex:1;min-width:0;font-size:.86rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .pl-ic{{flex:none;width:44px;height:44px;background:none;border:0;border-radius:8px;color:var(--text);display:grid;place-items:center;cursor:pointer}}
@@ -329,6 +329,25 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
 #pl-vid{{position:relative;background:#000;aspect-ratio:var(--ar)}}
 #pl-video,#pl-svg{{position:absolute;inset:0;width:100%;height:100%;display:block}}
 #pl-svg{{pointer-events:none}}
+/* 5.0.0 (C52): Ignore */
+#pl-hint{{display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;min-height:40px;padding:2px 14px;background:#13151b;font-size:.84rem}}
+#pl-hint button{{background:none;border:0;color:#a9c3ff;font-size:.84rem;font-weight:650;min-height:36px;text-decoration:underline;cursor:pointer}}
+#pl-ask{{padding:10px 14px 0;font-size:.86rem;line-height:1.45}}
+#pl-ask-title{{font-size:.98rem}}
+/* the warning is in view with the buttons: a smaller picture, and beside it on a phone held sideways */
+#pl-box.pl-asking{{max-width:max(280px,min(1280px,calc((100dvh - 300px)*var(--ar))))}}
+@media (max-height:560px) and (min-width:560px){{#pl-box.pl-asking{{max-width:none;display:grid;grid-template-columns:2fr 3fr;align-items:start}}.pl-asking #pl-top{{grid-column:1/-1}}}}
+#pl-ask-care{{color:#ffc08f;border:1px solid var(--orange);border-radius:8px;padding:6px 10px;margin-top:8px}}
+#pl-ask-btns{{position:sticky;bottom:0;background:var(--surface);display:flex;justify-content:flex-end;gap:8px;padding:6px 0 12px}}
+#pl-ask-btns .btn{{min-height:40px}}
+#pl-vid video.pl-hit{{cursor:pointer}}
+.pl-b.pl-sel{{stroke:#fff;fill:rgba(245,148,74,.2)}}
+.ign{{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:54px}}
+.ign img,.ign i{{width:48px;height:48px;border-radius:6px;object-fit:cover;display:block;background:#2b2f3d}}
+.ign small{{display:block;color:var(--text-dim);font-size:.74rem}}
+#cs-ign-pic{{position:relative;border-radius:6px;overflow:hidden}}#cs-ign-pic img{{display:block;width:100%}}
+#cs-ign-pic i{{position:absolute;border:2px solid #fff}}
+#cs-ign-pic i span{{position:absolute;left:-2px;top:-2px;background:#fff;color:#111;padding:0 5px;font:700 12px/16px sans-serif}}
 .pl-b{{fill:none;stroke:var(--orange);stroke-width:2.5}}.pl-l{{fill:var(--orange)}}
 #pl-svg text{{fill:#14151a;font-size:13px;font-weight:600}}
 #pl-note{{position:absolute;left:10px;bottom:10px;max-width:calc(100% - 20px);background:rgba(0,0,0,.8);border-radius:8px;padding:7px 11px;font-size:.82rem}}
@@ -745,6 +764,18 @@ header h1{{cursor:pointer}}
       </div>
     </section>
     <section class="cog-sec">
+      <div class="cog-h"><h4>Ignored</h4><button class="cog-i" type="button" id="cs-i-i" aria-expanded="false" aria-controls="cs-h-i" aria-label="About ignored" onclick="csInfo('i')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.6v.4" stroke-linecap="round"/></svg></button>
+        <span class="cog-gap"></span>
+        <button class="btn btn-ghost btn-sm" id="cs-ign-show" style="display:none" aria-expanded="false" onclick="csIgnShow()">Show on picture</button></div>
+      <div class="cog-b">
+        <div class="cog-help" id="cs-h-i" style="display:none">What you chose to ignore in a recording. That type, at about
+          that size and in that spot, doesn't count on this camera. A real person there can be ignored too. Remove
+          works at once.</div>
+        <div id="cs-ign-pic" style="display:none"></div>
+        <div id="cs-ign"></div>
+      </div>
+    </section>
+    <section class="cog-sec">
       <div class="cog-h"><h4>Recording</h4><button class="cog-i" type="button" id="cs-i-r" aria-expanded="false" aria-controls="cs-h-r" aria-label="About recording" onclick="csInfo('r')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.6v.4" stroke-linecap="round"/></svg></button><span class="cog-gap"></span>
         <button class="btn btn-ghost btn-sm" onclick="openGlobalSettings()"><span class="cog-gi">&#x2699;&#xFE0E; </span>Global Settings</button>
         <button class="btn btn-ghost btn-sm" onclick="openUpload(_csCamId)"><span class="cog-gi">&#x2699;&#xFE0E; </span>Remote Storage</button></div>
@@ -1014,13 +1045,19 @@ header h1{{cursor:pointer}}
       <button class="pl-ic" id="pl-next" onclick="plStep(1)" title="Next recording" aria-label="Next recording"><svg viewBox="0 0 20 20"><path d="M14 3h2v14h-2zM3 3v14l10-7z"/></svg></button>
       <button class="pl-ic" onclick="playerClose()" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 20 20"><path d="M4 5.4 5.4 4 10 8.6 14.6 4 16 5.4 11.4 10 16 14.6 14.6 16 10 11.4 5.4 16 4 14.6 8.6 10z"/></svg></button>
     </div>
-    <div id="pl-vid"><video id="pl-video" playsinline preload="metadata" onclick="plToggle()" onerror="_plFailed()" onloadedmetadata="plMeta(this)"
+    <div id="pl-vid"><video id="pl-video" playsinline preload="metadata" onclick="plTap(event)" onmousemove="plOver(event)" onerror="_plFailed()" onloadedmetadata="plMeta(this)"
         onplay="_plState()" onpause="_plState()" onended="_plState()"></video>
       <svg id="pl-svg" xmlns="http://www.w3.org/2000/svg"></svg>
       <div id="pl-note" role="status" style="display:none"></div>
       <div id="pl-big" role="status" style="display:none"><span id="pl-big-text"></span>
         <a class="btn btn-primary" id="pl-dl" download style="text-decoration:none">Download the recording</a></div>
     </div>
+    <div id="pl-hint" role="status"></div>
+    <div id="pl-ask" role="alertdialog" aria-labelledby="pl-ask-title" aria-describedby="pl-ask-text pl-ask-care" style="display:none">
+      <b id="pl-ask-title"></b><div id="pl-ask-text"></div>
+      <div id="pl-ask-care"></div><div class="cs-error" id="pl-ask-error"></div>
+      <div id="pl-ask-btns"><button class="btn btn-ghost" id="pl-ask-no" onclick="plIgnoreNo()">Cancel</button>
+        <button class="btn btn-primary" id="pl-ask-yes" onclick="plIgnore()"></button></div></div>
     <div id="pl-track"><span id="pl-marks"></span><input type="range" id="pl-seek" min="0" max="1000" step="1" value="0"
       aria-label="Position in the recording" oninput="plSeek(this,false)" onchange="plSeek(this,true)"></div>
     <div id="pl-ctl">

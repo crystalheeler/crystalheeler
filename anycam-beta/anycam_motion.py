@@ -36,6 +36,7 @@ from anycam_go2rtc import _go2rtc_relay, _go2rtc_relay_result     # 3.3.0 (C4)
 import anycam_zones                                                 # 3.4.0 (C17)
 import anycam_backup                                                # 3.8.3 (C27)
 import anycam_objects                                               # 4.0.0 (C32)
+import anycam_ignore                                                # 5.0.0 (C52)
 
 log = logging.getLogger("anycam")
 
@@ -1219,6 +1220,42 @@ def _motion_report_quarter(camera_id: str, ms: dict, now_m: float) -> None:
     log.info(f"Motion [{camera_id}]: last {MOTION_SUMMARY_S // 60} min: " + "; ".join(parts))
 
 
+def _mp4_complete(path: Path) -> bool:
+    """5.0.0-rc14: does the file have its index (moov)? Without it nothing plays it."""
+    try:
+        with path.open("rb") as f:
+            at, end = 0, path.stat().st_size
+            while at + 8 <= end:
+                f.seek(at)
+                head = f.read(16)
+                size = int.from_bytes(head[:4], "big")
+                if head[4:8] == b"moov":
+                    return True
+                if size == 1:
+                    size = int.from_bytes(head[8:16], "big")
+                if size < 8:
+                    return False
+                at += size
+    except OSError:
+        pass
+    return False
+
+
+def _rec_renumber(camera_id: str, parts: list[Path], base: str) -> list[Path]:
+    """5.0.0-rc14: part01, part02 ... without the gap a replaced recorder can leave."""
+    out = []
+    for n, path in enumerate(parts, 1):
+        want = path.with_name(f"{base}-part{n:02d}.mp4")
+        try:
+            if len(parts) > 1 and path != want and not want.exists():
+                path.rename(want)
+                path = want
+        except OSError as ex:
+            log.warning(f"Motion [{camera_id}]: could not rename {path.name}: {ex}")
+        out.append(path)
+    return out
+
+
 def _motion_finish_files(camera_id: str, ms: dict) -> None:
     """Name a finished recording's files and log them.
 
@@ -1237,7 +1274,7 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
         anycam_zones.REC_ZONES[base] = ", ".join(zones)
         ms["rec_zones_dirty"] = True
     also = f" (zones: {', '.join(zones)})" if len(zones) > 1 else ""
-    parts = sorted(clip.parent.glob(f"{base}-part*.mp4"))
+    parts = _rec_renumber(camera_id, sorted(clip.parent.glob(f"{base}-part*.mp4")), base)
     if len(parts) == 1:
         single = clip.parent / f"{base}.mp4"
         try:
@@ -1252,8 +1289,13 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
         log.info(f"Motion [{camera_id}]: recording stopped → {len(parts)} files, "
                  f"{parts[0].name} to {parts[-1].name}{also}")
     else:
-        log.warning(f"Motion [{camera_id}]: recording stopped, but no file was "
-                    f"written in {clip.parent} — see the REC: lines above")
+        # 5.0.0-rc14: with its name, and never folded into an earlier line
+        log.warning(f"Motion [{camera_id}]: the recording {base} is lost: no file was "
+                    f"written in {clip.parent} — see the REC: lines above", extra={"every": True})
+    for p in parts:
+        if not _mp4_complete(p):
+            log.warning(f"Motion [{camera_id}]: the recording {p.name} is not complete and may "
+                        f"not play — see the REC: lines above", extra={"every": True})
     # 5.0.0 (C48): named after what the AI saw; then the upload (C14) and recording_saved (D11)
     ai_recording_saved(camera_id, parts)
 
@@ -1833,11 +1875,8 @@ async def _motion_buffer(camera_id: str, url: str) -> None:
                         delay, fails = MOTION_PIPE_RETRY_S, 0
                         log.info(f"Motion [{camera_id}]: holding the last "
                                  f"{MOTION_PREROLL_S:.0f} s of the main stream for recordings")
-                    queue = ms.get("rec_queue")
-                    if queue is not None:
-                        queue += pkts
-                    elif (writer := ms.get("writer")) is not None and pkts:
-                        await _motion_write(camera_id, ms, writer, pkts)
+                    if (feed := ms.get("rec")) is not None and pkts:
+                        _motion_write(camera_id, ms, feed, pkts)
             finally:
                 err_t.cancel()
         except asyncio.TimeoutError:
@@ -1862,16 +1901,173 @@ async def _motion_buffer(camera_id: str, url: str) -> None:
             delay = min(delay * 2, MOTION_BUF_RETRY_MAX_S)
 
 
-async def _motion_write(camera_id: str, ms: dict, writer: asyncio.subprocess.Process,
-                        pkts: bytes) -> None:
-    """Pass packets to the recording writer; drop it if it has died."""
-    try:
-        writer.stdin.write(pkts)
-        await asyncio.wait_for(writer.stdin.drain(), timeout=5)
-    except (BrokenPipeError, ConnectionResetError, asyncio.TimeoutError) as ex:
-        log.warning(f"Motion [{camera_id}]: recording writer stopped taking data ({ex!r})")
-        if ms.get("writer") is writer:
-            ms["writer"] = None
+# ── 5.0.0-rc14: a slow or failing recorder no longer costs the recording ─────
+# CrystalHeeler, 2026-12-30: 18 recordings since 4.7.0-rc6 were lost while the card
+# went on showing REC. AnyCam gave up on a recorder (ffmpeg) that took no video for
+# 5 s, and did not start another when one ended by itself, for example at a sound
+# track without sound. Now the video waits in memory, and a recorder that ends is
+# replaced.
+REC_WAIT_MAX = 64 * 1024 * 1024 # bytes of video that may wait, per camera (4K: about 40 s)
+REC_STUCK_S = 30                # that much waits, and it had this long: another recorder goes on
+REC_FINISH_S = 60               # a recorder that is behind gets this long to finish its file
+REC_RETRY_S = (1, 5)            # wait before the 2nd and the 3rd try; after REC_TRIES that fail
+REC_TRIES = 3                   # at once, the recording is lost
+REC_FAILED_S = 15               # "at once": it ended within this time
+REC_END_S = 10                  # ... of which it has this long to write the end of the file
+STOP_WAIT_S = 15                # the page's button and the keeper wait this long for a slow one
+REC_PIECE = TS_PACKET * 348     # about 64 KB, whole packets
+_STOPPING: set[asyncio.Task] = set()     # recordings that go on ending after STOP_WAIT_S
+_REC_NO_SOUND = re.compile(r"Could not find codec parameters for stream \d+ \(Audio")
+
+
+class _RecFeed:
+    """One recording's video on its way to the recorder, oldest first."""
+
+    def __init__(self, data: bytes, began: float, psi: dict[int, bytes]) -> None:
+        self.psi = psi                  # the stream's PAT and PMT
+        self.queue: collections.deque = collections.deque()    # (time, bytes)
+        self.size = 0
+        self.after: collections.deque = collections.deque()    # came in while it finishes
+        self.after_size = 0
+        self.began = began              # time.monotonic() of its first picture
+        self.wake = asyncio.Event()
+        self.finishing = False          # the recording ended: hand over what waits, then close
+        self.closed = False             # ... done: the recorder writes the end of its file
+        self.over = False               # disarmed while starting, or AnyCam stops: no new recorder
+        self.lost = False
+        self.sound = True
+        self.proc: asyncio.subprocess.Process | None = None
+        self.task: asyncio.Task | None = None
+        self.old: set[asyncio.Task] = set()     # replaced recorders that still finish their file
+        self.cut = False                # the oldest video was given up: go on at a keyframe
+        self.number = 0                 # the file number the last recorder began with
+        self.noted = 0
+        self.fill(data, began)
+
+    def fill(self, data: bytes, t: float) -> None:
+        """Replace what waits: data runs from t until now."""
+        view, per_byte = memoryview(data), (time.monotonic() - t) / max(1, len(data))
+        self.queue = collections.deque((t + i * per_byte, bytes(view[i:i + REC_PIECE]))
+                                       for i in range(0, len(data), REC_PIECE))
+        self.size = len(data)
+
+    def put(self, pkts: bytes, t: float) -> None:
+        """Add video. Over REC_WAIT_MAX the oldest goes."""
+        if self.closed or self.over:
+            return
+        if self.finishing:
+            self.after.append((t, pkts))
+            self.after_size += len(pkts)
+        else:
+            self.queue.append((t, pkts))
+            self.size += len(pkts)
+        while self.after and self.size + self.after_size > REC_WAIT_MAX:
+            self.after_size -= len(self.after.popleft()[1])
+        while self.queue and self.size > REC_WAIT_MAX:
+            self.size -= len(self.queue.popleft()[1])
+            self.cut = True
+        self.wake.set()
+
+    def to_keyframe(self) -> None:
+        """Drop what waits before the first keyframe, and begin with the PAT and PMT."""
+        while self.queue:
+            t, data = self.queue.popleft()
+            self.size -= len(data)
+            i = _ts_keyframe(data)
+            if i >= 0:
+                data = b"".join(self.psi[pid] for pid in (0, TS_PMT_PID) if pid in self.psi) + data[i:]
+                self.queue.appendleft((t, data))
+                self.size += len(data)
+                break
+        self.cut = False
+
+    def finish(self) -> None:
+        self.finishing = True
+        self.wake.set()
+
+    def go_on(self) -> None:
+        """Movement again before the recorder had everything: the same recording goes on."""
+        self.queue += self.after
+        self.size += self.after_size
+        self.after.clear()
+        self.after_size = 0
+        self.finishing = False
+        self.wake.set()
+
+    async def supply(self, proc: asyncio.subprocess.Process) -> str:
+        """Hand the video to this recorder: "done", or why it needs another: "ended", "full"."""
+        self.proc, started = proc, time.monotonic()
+        exited = asyncio.create_task(proc.wait())
+        exited.add_done_callback(lambda _t: self.wake.set())
+        drain = None
+        try:
+            while True:
+                if self.over or exited.done() or proc.stdin.is_closing():
+                    return "ended"
+                if self.cut and time.monotonic() - started > REC_STUCK_S:
+                    return "full"
+                if drain is not None and drain.done():
+                    if drain.exception() is not None:
+                        return "ended"
+                    drain = None
+                if drain is None and self.cut:
+                    self.to_keyframe()
+                if drain is None and self.queue:
+                    _t, data = self.queue.popleft()
+                    self.size -= len(data)
+                    proc.stdin.write(data)
+                    if proc.stdin.transport.get_write_buffer_size() > REC_PIECE:
+                        drain = asyncio.create_task(proc.stdin.drain())
+                        drain.add_done_callback(lambda _t: self.wake.set())
+                    continue
+                if drain is None and self.finishing:
+                    self.closed = True
+                    proc.stdin.close()              # end of input: ffmpeg finishes the file cleanly
+                    return "done"
+                self.wake.clear()
+                await self.wake.wait()
+        except (BrokenPipeError, ConnectionResetError):
+            return "ended"
+        finally:
+            exited.cancel()
+            if drain is not None and not drain.cancel() and not drain.cancelled():
+                drain.exception()                   # looked at, so asyncio does not report it
+
+
+def _ts_keyframe(data: bytes) -> int:
+    """Where the first video keyframe begins in MPEG-TS packets; -1 when there is none."""
+    for i in range(0, len(data) - TS_PACKET + 1, TS_PACKET):
+        if (data[i] == 0x47 and data[i + 1] & 0x40 and data[i + 3] & 0x20
+                and ((data[i + 1] & 0x1F) << 8) | data[i + 2] == TS_VIDEO_PID
+                and data[i + 4] > 0 and data[i + 5] & 0x40):
+            return i
+    return -1
+
+
+def _rec_refill(ms: dict, feed: _RecFeed) -> float:
+    """What the next recorder begins with; return the time of its first picture.
+
+    The recording so far from the buffer; or the video that still waits, when it
+    reaches back further.
+    """
+    buf, now = ms.get("tsbuf"), time.monotonic()
+    want_s = now - feed.began
+    held_from = now - buf.preroll_seconds(now, want_s) if buf is not None and buf.gops else math.inf
+    if feed.queue and feed.queue[0][0] < held_from:
+        feed.to_keyframe()
+    elif held_from < math.inf:
+        feed.fill(buf.preroll(want_s), held_from)
+        feed.cut = False
+    return feed.queue[0][0] if feed.queue else now
+
+
+def _motion_write(camera_id: str, ms: dict, feed: _RecFeed, pkts: bytes) -> None:
+    """Pass packets on to the recording; they wait while the recorder is slow."""
+    feed.put(pkts, time.monotonic())
+    mb = (feed.size + feed.after_size) >> 20
+    if mb >= max(8, 2 * feed.noted):
+        feed.noted = mb
+        log.info(f"Motion [{camera_id}]: the recorder is slow; {mb} MB of video wait in memory")
 
 
 def _motion_ensure_pipelines(camera_id: str) -> None:
@@ -2221,7 +2417,11 @@ async def _motion_keeper() -> None:
                 if ms.get("card_removed") and camera_id in CAMERAS:
                     ms["card_removed"] = False      # a scan or the user brought it back
                 proc = ms.get("proc")
-                if ms["recording"] and proc is not None and proc.returncode is not None:
+                # 5.0.0-rc14: not while _stop_recording waits for it: both then finished the
+                # same files, and the second found none ("no file was written"). A recorder
+                # fed from the buffer has _rec_run
+                if (ms["recording"] and not ms.get("stopping") and ms.get("rec") is None
+                        and proc is not None and proc.returncode is not None):
                     log.warning(f"Motion [{camera_id}]: recording ffmpeg exited "
                                 f"(rc={proc.returncode}) → {ms.get('clip_path')}")
                     _motion_finish_files(camera_id, ms)
@@ -2229,7 +2429,7 @@ async def _motion_keeper() -> None:
                     ms["recording"] = False
                     ms["proc"] = None
                 elif ms["recording"] and (not _motion_armed(camera_id) or _motion_quiet(camera_id, ms, now_m)):
-                    await _stop_recording(camera_id)
+                    await _stop_recording_soon(camera_id)
                 if _motion_armed(camera_id):
                     _motion_ensure_pipelines(camera_id)
                     if not ms.get("detector_live"):
@@ -2268,6 +2468,10 @@ def _motion_load() -> None:
             anycam_zones.set_zones(camera_id, clean)
         elif errors:
             log.warning(f"Motion [{camera_id}]: saved zones not used: {'; '.join(errors)}")
+    ignored = stored.get("ignored", {})                              # 5.0.0 (C52)
+    for camera_id, raw in (ignored.items() if isinstance(ignored, dict) else []):
+        if camera_id in CAMERAS:
+            anycam_ignore.set_items(camera_id, raw)
     anycam_zones.REC_ZONES.update(_rec_zones_read())
     if CFG_MOTION_GLOBAL:
         log.info("Motion: global recording settings are on — they apply to "
@@ -2278,7 +2482,8 @@ def _motion_save() -> None:
     armed = sorted(cid for cid, ms in _MOTION.items() if ms["enabled"])
     DATA_DIR.mkdir(exist_ok=True)
     write_store(MOTION_FILE, json.dumps({"armed": armed, "cameras": _MOTION_CFG,
-                                         "zones": anycam_zones.ZONES}))
+                                         "zones": anycam_zones.ZONES,
+                                         "ignored": anycam_ignore.IGNORED}))
     # 3.8.3 (C27): and a copy under the recordings folder, which a reinstall keeps
     try:
         path = anycam_backup.write_copy(_settings_copy_dir(), _settings_entries(), CURRENT_VERSION)
@@ -2302,7 +2507,8 @@ def _settings_entry(camera_id: str, cam: dict) -> dict | None:
     custom = dict(_MOTION_CFG.get(camera_id) or {})
     zones = anycam_zones.ZONES.get(camera_id)
     armed = bool((_MOTION.get(camera_id) or {}).get("enabled"))
-    if not (custom or zones or armed):
+    ignored = anycam_ignore.for_copy(camera_id)
+    if not (custom or zones or armed or ignored):
         return None
     return {"key": _card_key(cam), "id": camera_id,
             "mac": anycam_backup.normal_mac(cam.get("mac_addr")),
@@ -2310,7 +2516,7 @@ def _settings_entry(camera_id: str, cam: dict) -> dict | None:
             "brand": cam.get("manufacturer") or "",
             "width": cam.get("stream_width"), "height": cam.get("stream_height"),
             "settings": custom, "zones": anycam_zones.zone_cfg(camera_id) if zones else None,
-            "armed": armed}
+            "armed": armed, **({"ignored": ignored} if ignored else {})}
 
 
 def _settings_entries() -> list[dict]:
@@ -2378,11 +2584,13 @@ async def _restore_apply(camera_id: str, entry: dict) -> list[str]:
         problems.append("zones not used: " + "; ".join(zerrors))
     else:
         anycam_zones.set_zones(camera_id, zclean or None)
+    if "ignored" in entry:                    # an older copy says nothing about it
+        anycam_ignore.set_items(camera_id, entry["ignored"])
     ms = _motion_state(camera_id)
     want = bool(entry.get("armed"))
     if ms["enabled"] and not want:
         ms["enabled"] = False
-        await _stop_recording(camera_id)
+        await _stop_recording_soon(camera_id)
         await _motion_stop_pipelines(camera_id)
     elif want and not ms["enabled"]:
         ms["enabled"] = True
@@ -2541,6 +2749,113 @@ async def _ensure_cam_dir(camera: dict, base: Path | None = None) -> Path:
     return path
 
 
+async def _rec_finish_proc(proc: asyncio.subprocess.Process, timeout: float) -> None:
+    """Wait for a recorder whose input is closed; end it after timeout."""
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=max(0.1, timeout))
+    except asyncio.TimeoutError:
+        await _stop_proc(proc)
+
+
+def _rec_next_number(feed: _RecFeed, folder: Path, base: str) -> int:
+    """The next recorder's first file number.
+
+    One number stays free after a recorder that still finishes its file: it could
+    begin one more. _motion_finish_files closes the gap.
+    """
+    numbers = [int(m.group(1)) for p in folder.glob(f"{base}-part*.mp4")
+               if (m := re.search(r"-part(\d+)$", p.stem))]
+    if not feed.number:
+        return 1
+    if not numbers and not feed.old:
+        return feed.number
+    return max(numbers + [feed.number]) + (2 if feed.old else 1)
+
+
+async def _rec_run(camera_id: str, ms: dict, feed: _RecFeed, command: object) -> None:
+    """Keep one recording supplied with a recorder until it ends (5.0.0-rc14).
+
+    command(first number, with sound) gives ffmpeg's arguments. A recorder that ends
+    by itself, or that is so slow that REC_WAIT_MAX waits, is replaced.
+    """
+    label, base, folder = f"REC:{camera_id}", ms["clip_base"], ms["clip_path"].parent
+    failed = 0
+    while True:
+        feed.number = _rec_next_number(feed, folder, base)
+        began, said = time.monotonic(), None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *command(feed.number, feed.sound),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE)
+        except OSError as ex:
+            log.warning(f"Motion [{camera_id}]: failed to start recording: {ex}")
+            proc = None
+        if proc is not None:
+            said = asyncio.create_task(_drain_stderr(proc, label))
+            if feed.over:
+                await _stop_proc(proc, exited_grace=0)
+                log.info(f"Motion [{camera_id}]: stopped while the recording was starting")
+                return
+            ms["proc"] = proc
+            why = await feed.supply(proc)
+            if why == "done" or feed.over:
+                return
+            if why == "full":
+                log.warning(f"Motion [{camera_id}]: the recorder of {base} is too slow: more than "
+                            f"{REC_WAIT_MAX >> 20} MB of video waited. Another one goes on; some "
+                            f"seconds may be missing", extra={"every": True})
+                proc.stdin.close()
+                t = asyncio.create_task(_rec_finish_proc(proc, REC_FINISH_S))
+                feed.old.add(t)
+                t.add_done_callback(feed.old.discard)
+            else:
+                await _rec_finish_proc(proc, 5)
+                await asyncio.wait({said}, timeout=5)
+                text = (said.result() if said.done() else None) or ""
+                log.warning(f"Motion [{camera_id}]: the recorder of {base} ended by itself "
+                            f"(rc={proc.returncode})")
+                if feed.sound and _REC_NO_SOUND.search(text):
+                    feed.sound = False
+                    log.warning(f"Motion [{camera_id}]: the camera's sound cannot be read: "
+                                f"{base} goes on without sound")
+        failed = failed + 1 if time.monotonic() - began < REC_FAILED_S else 0
+        if feed.over:
+            return
+        if failed >= REC_TRIES:
+            break
+        await asyncio.sleep(REC_RETRY_S[max(failed, 1) - 1])
+        t = _rec_refill(ms, feed)
+        if not any(p.stat().st_size for p in folder.glob(f"{base}-part*.mp4")):
+            ms["rec_from"] = time.time() - (time.monotonic() - t)      # nothing before it exists
+    feed.lost = feed.closed = True
+    log.warning(f"Motion [{camera_id}]: {base}: {failed} recorders in a row failed; given up. "
+                f"The next movement starts a new recording")
+    if ms.get("rec") is feed and not ms.get("stopping"):
+        await _rec_end(camera_id, ms)
+
+
+async def _rec_end(camera_id: str, ms: dict) -> None:
+    """The recorder is done: name the files, and the camera is no longer recording."""
+    try:
+        _motion_finish_files(camera_id, ms)
+        await _rec_zones_save_if_dirty(ms)
+    finally:
+        ms["recording"], ms["proc"], ms["rec"] = False, None, None
+
+
+def motion_recorders_off() -> None:
+    """AnyCam stops: every recorder gets the end of its input, and none is replaced."""
+    for ms in _MOTION.values():
+        feed = ms.get("rec")
+        if feed is None:
+            continue
+        feed.over = True
+        feed.wake.set()
+        if feed.proc is not None and feed.proc.stdin is not None:
+            feed.proc.stdin.close()
+
+
 async def _rec_abandoned(camera_id: str, ms: dict, turn: object,
                          proc: asyncio.subprocess.Process) -> bool:
     """5.0.0-rc2: True, and proc is ended, when the recording was stopped while it started.
@@ -2550,8 +2865,6 @@ async def _rec_abandoned(camera_id: str, ms: dict, turn: object,
     """
     if ms["recording"] and ms.get("rec_turn") is turn:
         return False
-    if ms.get("rec_turn") is turn:
-        ms["rec_queue"] = None
     await _stop_proc(proc, exited_grace=0)
     log.info(f"Motion [{camera_id}]: stopped while the recording was starting")
     return True
@@ -2578,6 +2891,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     # frame arriving meanwhile cannot start a second ffmpeg.
     ms["recording"] = True
     turn = ms["rec_turn"] = object()     # 5.0.0-rc2: see _rec_abandoned
+    ms["rec"] = None
     ms["clip_base"], ms["rec_from"] = None, time.time()      # 5.0.0-rc10 (C51): alerts, the boxes
     cfg      = _motion_cfg(camera_id)
     # C37 (CrystalHeeler, 2026-12-05): no new recording at the disk's full
@@ -2616,8 +2930,9 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     # length stays in one file: a file may be twice as long. 30 s: 40 s is one
     # file, 95 s is 60 and 35 s.
     file_s = 2 * cfg["clip_s"]
-    seg_args = ["-f", "segment", "-segment_time", str(file_s),
-                "-segment_start_number", "1", "-reset_timestamps", "1",
+    def seg_args(first: int) -> list[str]:
+        return ["-f", "segment", "-segment_time", str(file_s),
+                "-segment_start_number", str(first), "-reset_timestamps", "1",
                 "-segment_format", "mp4",
                 "-segment_format_options", "movflags=+faststart",
                 str(cam_dir / f"{base}-part%02d.mp4")]
@@ -2631,34 +2946,23 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
         # while the writer starts are queued, then handed over in order.
         want_s = _motion_light_preroll(ms, time.monotonic())       # 3.9.0 (C30)
         held = ms.pop("held_s", 0.0)
-        ms["rec_queue"] = bytearray(buf.preroll(want_s))
-        pre_s = buf.preroll_seconds(time.monotonic(), want_s)
+        now_m = time.monotonic()
+        missed = ms.pop("rec_missed_from", None)       # 5.0.0-rc14: moved while the last one finished
+        if missed is not None and now_m - missed <= REC_FINISH_S + REC_END_S:
+            want_s = max(want_s, now_m - missed)
+        pre_s = buf.preroll_seconds(now_m, want_s)
+        feed = ms["rec"] = _RecFeed(buf.preroll(want_s), now_m - pre_s, buf.psi)
         ms["rec_from"] = time.time() - pre_s
         light = (", which includes a passing light"
                  if want_s > MOTION_PREROLL_S + held + 1e-6 else "")
         log.info(f"Motion [{camera_id}]: recording started{by} → {clip} (from "
                  f"{pre_s:.1f} s before the motion{light}; a new file every "
                  f"{file_s} s while motion continues)")
-        try:
-            writer = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-nostdin", "-loglevel", "warning",
-                "-f", "mpegts", "-i", "pipe:0", "-map", "0", "-c", "copy", *tag,
-                *seg_args,
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE)
-        except OSError as ex:
-            ms["rec_queue"] = None
-            ms["recording"] = False
-            log.warning(f"Motion [{camera_id}]: failed to start recording: {ex}")
-            return
-        asyncio.create_task(_drain_stderr(writer, f"REC:{camera_id}"))
-        if await _rec_abandoned(camera_id, ms, turn, writer):
-            return
-        queued = ms.pop("rec_queue", None) or b""
-        ms["rec_queue"] = None
-        ms["proc"] = writer
-        ms["writer"] = writer
-        await _motion_write(camera_id, ms, writer, bytes(queued))
+        def command(first: int, sound: bool) -> list[str]:
+            streams = ["-map", "0"] if sound else ["-map", "0:v:0"]
+            return ["ffmpeg", "-nostdin", "-loglevel", "warning",
+                    "-f", "mpegts", "-i", "pipe:0", *streams, "-c", "copy", *tag, *seg_args(first)]
+        feed.task = asyncio.create_task(_rec_run(camera_id, ms, feed, command))
         return
     log.info(f"Motion [{camera_id}]: recording started{by} → {clip} (no pre-roll: the "
              f"recording stream is not running yet; a new file every "
@@ -2671,7 +2975,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
             "-fflags", "+genpts",   # 2.6.6: Lorex packets arrive without timestamps
             "-i", src,
             "-c", "copy",   # stream-copy: no decode/encode — nearly zero CPU
-            *tag, *seg_args,
+            *tag, *seg_args(1),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
@@ -2688,7 +2992,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
 
 
 async def _stop_recording(camera_id: str) -> None:
-    """Gracefully stop the recording ffmpeg process."""
+    """End a recording and wait until its file is complete."""
     ms = _motion_state(camera_id)
     # 2.6.6: one stop only. The keeper and the frame path could both call
     # this for the same recording; the log showed "recording stopped" two
@@ -2696,34 +3000,70 @@ async def _stop_recording(camera_id: str) -> None:
     if not ms["recording"] or ms.get("stopping"):
         return
     ms["stopping"] = True
+    feed, go_on = ms.get("rec"), False
     try:
-        writer = ms.pop("writer", None)
-        if writer is not None and writer.returncode is None:
-            # 2.6.6: end of input makes ffmpeg finish the file cleanly.
-            try:
-                writer.stdin.close()
-                await asyncio.wait_for(writer.wait(), timeout=15)
-            except (BrokenPipeError, ConnectionResetError, asyncio.TimeoutError):
+        if feed is not None and feed.proc is None:
+            feed.over = True                    # still starting: _rec_run ends it
+        elif feed is not None:
+            go_on = await _rec_wait_end(camera_id, ms, feed)
+            if go_on:
+                return
+        else:
+            proc = ms.get("proc")
+            if proc and proc.returncode is None:
                 try:
-                    writer.kill()
-                except ProcessLookupError:
-                    pass
-        proc = ms.get("proc")
-        if proc and proc is not writer and proc.returncode is None:
-            try:
-                proc.terminate()   # ffmpeg finishes the current file on SIGTERM
-                await asyncio.wait_for(proc.wait(), timeout=5)
-            except (ProcessLookupError, asyncio.TimeoutError):
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-        _motion_finish_files(camera_id, ms)
-        await _rec_zones_save_if_dirty(ms)
+                    proc.terminate()   # ffmpeg finishes the current file on SIGTERM
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except (ProcessLookupError, asyncio.TimeoutError):
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+        await _rec_end(camera_id, ms)
     finally:
-        ms["recording"] = False
-        ms["proc"]      = None
-        ms["stopping"]  = False
+        if not go_on:
+            ms["recording"], ms["proc"], ms["rec"] = False, None, None
+        ms["stopping"] = False
+
+
+async def _stop_recording_soon(camera_id: str) -> None:
+    """5.0.0-rc14: _stop_recording, but a slow recorder holds the caller up at most STOP_WAIT_S."""
+    task = asyncio.create_task(_stop_recording(camera_id))
+    _STOPPING.add(task)
+    task.add_done_callback(_STOPPING.discard)
+    await asyncio.wait({task}, timeout=STOP_WAIT_S)
+    if task.done():
+        task.result()
+
+
+async def _rec_wait_end(camera_id: str, ms: dict, feed: _RecFeed) -> bool:
+    """Hand the rest to the recorder and wait for its file, at most REC_FINISH_S.
+
+    True: movement began again while video still waited, and the recording goes on.
+    """
+    ended_at = time.monotonic()
+    stop_at = ended_at + REC_FINISH_S
+    feed.finish()
+    while not feed.task.done() and time.monotonic() < stop_at - REC_END_S:
+        await asyncio.wait({feed.task}, timeout=0.25)
+        if (not feed.closed and not feed.task.done() and _motion_armed(camera_id)
+                and not _motion_quiet(camera_id, ms, time.monotonic())):
+            feed.go_on()
+            log.info(f"Motion [{camera_id}]: movement again: {ms['clip_base']} goes on")
+            return True
+    feed.closed = True
+    if not feed.task.done():        # too far behind: its file ends with what it has taken
+        log.warning(f"Motion [{camera_id}]: the recorder of {ms['clip_base']} is still behind after "
+                    f"{REC_FINISH_S - REC_END_S} s: the file ends early", extra={"every": True})
+        feed.over = True
+        feed.wake.set()
+        await asyncio.wait({feed.task}, timeout=5)
+        feed.proc.stdin.close()
+    waits = [_rec_finish_proc(feed.proc, stop_at - time.monotonic())] + list(feed.old)
+    await asyncio.gather(*waits, return_exceptions=True)
+    if ms.get("last_motion", 0) > ended_at:
+        ms["rec_missed_from"] = ended_at        # the next recording begins there
+    return False
 
 
 async def api_motion_toggle(request: web.Request) -> web.Response:
@@ -2752,7 +3092,7 @@ async def motion_card_removed(camera_id: str) -> None:
     if not ms:
         return
     ms["card_removed"] = True
-    await _stop_recording(camera_id)
+    await _stop_recording_soon(camera_id)
     await _motion_stop_pipelines(camera_id)
     log.info(f"Motion [{camera_id}]: card removed, detection and recording stopped")
 
@@ -2767,7 +3107,7 @@ async def set_armed(camera_id: str, want: bool) -> bool:
         _motion_ensure_pipelines(camera_id)
         _motion_ensure_loop(camera_id)      # snapshots until the live stream delivers
     else:
-        await _stop_recording(camera_id)
+        await _stop_recording_soon(camera_id)
         await _motion_stop_pipelines(camera_id)
     log.info(f"Motion [{camera_id}]: {'enabled' if ms['enabled'] else 'disabled'}")
     try:

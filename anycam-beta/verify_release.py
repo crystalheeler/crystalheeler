@@ -337,7 +337,7 @@ CONTRACTS = {
                               "_motion_colour"],
     # 5.0.0 (C48): one decoder makes the comparison grid and the AI's frames
     "_detector_outputs": ["MOTION_DETECT_FPS", "rawvideo", "format=yuv420p", "AI_FRAME"],
-    "_motion_buffer":        ['"-c:v", "copy"', "_TsBuffer()", "rec_queue",
+    "_motion_buffer":        ['"-c:v", "copy"', "_TsBuffer()", 'ms.get("rec")',
                               "_motion_write", "_stop_proc"],
     # 3.4.0 (C17): the comparison moved to _motion_cells, which also flags each cell
     # 5.0.0-rc11: ... and _same_range holds its formula, once per grey level
@@ -361,9 +361,15 @@ CONTRACTS = {
     "_motion_validate":      ["MOTION_PATH_ROOT", "MOTION_CLIP_CHOICES"],
     "_start_recording":      ['"segment"', "_motion_cfg(camera_id)", "-part%02d.mp4", '"%Y%m%d-%H%M%S"',
                               "_cam_file_tag(camera)",
-                              "buf.preroll(want_s)", "_motion_light_preroll(ms", 'ms["rec_queue"]',
+                              "buf.preroll(want_s)", "_motion_light_preroll(ms", '_RecFeed(', "_rec_run(",
                               'ms["recording"] = True', "_drain_stderr"],
-    "_stop_recording":       ['ms.get("stopping")', 'ms["stopping"] = True'],
+    "_stop_recording":       ['ms.get("stopping")', 'ms["stopping"] = True', "_rec_wait_end("],
+    # 5.0.0-rc14: a slow or failing recorder does not cost the recording, and one
+    # recording is finished once.
+    "_motion_keeper":        ['not ms.get("stopping") and ms.get("rec") is None'],
+    "_rec_run":              ["_drain_stderr", "_rec_refill(ms, feed)", "feed.sound = False", "REC_TRIES"],
+    "_rec_wait_end":         ["feed.go_on()", "REC_FINISH_S", '"rec_missed_from"'],
+    "motion_recorders_off":  ["feed.over = True"],
     # 2.6.6: live cards stay within the width a phone can decode.
     "_go2rtc_card_source":   ["CARD_MAX_WIDTH", "_go2rtc_relay_url", "_dahua_sub_stream"],
     # 2.6.6 (B9): never signal an ffmpeg that is already exiting.
