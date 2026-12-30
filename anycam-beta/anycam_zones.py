@@ -214,6 +214,12 @@ def rec_zone_for(filename: str) -> str | None:
     return REC_ZONES.get(re.sub(rf"([-_]part\d+)?({REC_LABEL_TAIL})?\.mp4$", "", filename))
 
 
+def rec_base(filename: str) -> str | None:
+    """5.0.0-rc10: a recording's name without its part and its labels; None: not a recording."""
+    m = re.fullmatch(rf"(.+-\d{{8}}-\d{{6}})(-part\d+)?({REC_LABEL_TAIL})?(\.mp4|\.mkv)?", filename)
+    return m[1] if m else None
+
+
 def best_pass(results: list[tuple[str | None, float, float]]) -> tuple[str | None, float] | None:
     """The area that passed by the widest margin, or None when none passed."""
     passed = [(pct / need, name, pct) for name, pct, need in results if need > 0 and pct >= need]
