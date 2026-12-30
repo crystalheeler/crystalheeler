@@ -36,7 +36,7 @@ log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = (
-    'ACD_ESCALATED_COOLDOWN', 'CAMERAS', 'CFG_HW_DECODE',
+    'ACD_ESCALATED_COOLDOWN', 'CAMERAS', 'CFG_HW_DECODE', 'CURRENT_VERSION',
     'CFG_LOW_LATENCY', '_HW_DECODER_CANDIDATES', '_dahua_sub_stream',
     '_HW_PROBED', '_HW_UNAVAILABLE', '_LOG_BUFFER', '_SNAP',
     '_THREAD_POOL', '_acd_active', '_brand_throttle_seconds', '_snap_last_access',
@@ -1427,7 +1427,8 @@ async def api_logs(request: web.Request) -> web.Response:
     has_err = any(e["level"] == "error"   for e in recent)
     has_wrn = any(e["level"] == "warning" for e in recent)
     status  = "error" if has_err else ("warning" if has_wrn else "ok")
-    return web.json_response({"status": status, "entries": entries[-100:]})
+    # 5.0.0-rc13: a page that is open during an update notices it by the version
+    return web.json_response({"status": status, "entries": entries[-100:], "version": CURRENT_VERSION})
 
 
 async def handle_snap_status(request: web.Request) -> web.Response:

@@ -8,6 +8,7 @@ plan E1, stage 1); the script is unchanged.
 
 PAGE_SCRIPT = r"""
 const BASE = '___BASE___';
+const PAGE_VERSION = '___VERSION___';   // 5.0.0-rc13: AnyCam's version when this page was loaded
 const CFG_UNRESTRICTED_BROWSER = ___UNRESTRICTED___;
 const STORAGE_UNRESTRICTED = ___UNRESTRICTED___;
 const COG_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
@@ -404,6 +405,7 @@ let _lastLogTime = 0;
 async function pollStatusDot() {
   try {
     const d   = await (await fetch(BASE + '/api/logs?since=' + _lastLogTime)).json();
+    noticeUpdate(d.version);
     const icon = document.getElementById('status-cam-icon');
     if (!icon) return;
     if (d.status === 'error') {
@@ -419,6 +421,21 @@ async function pollStatusDot() {
   } catch(e) {}
 }
 setInterval(pollStatusDot, 5000);
+
+/* 5.0.0-rc13: AnyCam was updated while this page was open, so the page still runs the old
+ * version. It loads again by itself, or offers it while a recording, a live view, a window or another tab is open. */
+function noticeUpdate(version) {
+  if (!version || version === PAGE_VERSION) return;
+  const open = ['pl-overlay', 'focus-overlay'].some(id => {
+    const w = document.getElementById(id);
+    return w && w.style.display !== 'none';
+  }) || document.querySelector('.modal-backdrop.open, .view.active:not(#cameras-view)');
+  let tried = version;                 // once for each version, never in a circle
+  try { tried = sessionStorage.getItem('anycam-reloaded'); sessionStorage.setItem('anycam-reloaded', open ? tried || '' : version); }
+  catch (e) { /* no storage: only the button */ }
+  if (!open && tried !== version) { location.reload(); return; }
+  document.getElementById('update-bar').style.display = '';
+}
 pollStatusDot();
 
 /* ── Cancel button visibility ─────────────────────────────────────────────── */

@@ -35,6 +35,12 @@ SCENE_MIN = 3             # ... and at least so many cells
 COVER_S = 0.8             # another object covers a place this long before and after it was found there ...
 COVER_ROOM = 0.03         # ... and this much around it (its shadow, a loose box)
 COVER_LEFT = 0.3          # with less than this share of a box uncovered, nobody can say if it moved
+# 5.0.0-rc13: a camera that adjusts its brightness changes dark and light places by different
+# amounts. How much each did is measured on a sample of the picture and taken out first.
+TONE_SAMPLE = (80, 40)    # every fourth cell each way
+TONE_STEP = 8             # places as bright as each other within this many of 255 go together ...
+TONE_MIN = 10             # ... and count from so many of the sample
+TONE_UNEVEN = 3.0         # so far (of 255) from one change for all, on average, is a camera that adjusts
 
 
 def _size(b: list) -> float:
@@ -57,13 +63,58 @@ def iou(a: list, b: list) -> float:
     return w * h / (_size(a) ** 2 + _size(b) ** 2 - w * h)
 
 
+def _edges(small: Image.Image) -> tuple[Image.Image, Image.Image]:
+    """The darkest and the lightest of each cell and the eight around it: an edge may shift by one cell."""
+    w, h = small.size
+    wide = Image.new("L", (w + 2, h + 2))
+    wide.paste(small.resize((w + 2, h + 2), Image.Resampling.NEAREST, (0, 0, w, h)))
+    wide.paste(small, (1, 1))
+    out = []
+    for pick in (ImageChops.darker, ImageChops.lighter):
+        row = pick(pick(wide.crop((0, 0, w, h + 2)), wide.crop((1, 0, w + 1, h + 2))), wide.crop((2, 0, w + 2, h + 2)))
+        out.append(pick(pick(row.crop((0, 0, w, h)), row.crop((0, 1, w, h + 1))), row.crop((0, 2, w, h + 2))))
+    return out[0], out[1]
+
+
+def tone_curve(old: bytes, new: bytes, free: bytes | None = None) -> list[int]:
+    """For each brightness in the old sample its usual brightness in the new one."""
+    groups: list[list] = [[] for _ in range(0, 256, TONE_STEP)]
+    if free is None:
+        for a, b in zip(old, new):
+            groups[a // TONE_STEP].append(b)
+    else:
+        for a, b, f in zip(old, new, free):
+            if f:
+                groups[a // TONE_STEP].append(b)
+    points, least = [], 0
+    for n, found in enumerate(groups):
+        if len(found) >= TONE_MIN:
+            found.sort()
+            least = max(least, found[len(found) // 2])       # what was lighter stays lighter
+            points.append((n * TONE_STEP + TONE_STEP // 2, least))
+    if not points:
+        return list(range(256))
+    curve = []
+    for v in range(256):
+        right = next((i for i, p in enumerate(points) if p[0] >= v), len(points))
+        if right in (0, len(points)):
+            at, to = points[min(right, len(points) - 1)]
+            y = v + to - at
+        else:
+            (x0, y0), (x1, y1) = points[right - 1], points[right]
+            y = y0 + (y1 - y0) * (v - x0) / (x1 - x0)
+        curve.append(min(255, max(0, round(y))))
+    return curve
+
+
 class Scene:
     """The last pictures of one camera, or those of a file: did the picture change where an object is?"""
 
     def __init__(self, keep: float = SCENE_S):
-        self.pics: list[tuple] = []           # (time, picture, its middle brightness), the newest last
+        self.pics: list[tuple] = []           # (time, picture, its middle brightness, darkest and lightest around each cell, sample)
         self.last: tuple | None = None        # the one before the newest, when it is not in pics
         self.keep = keep
+        self.tones: dict = {}                 # the brightness curves worked out for the picture of now
         self.at = -1                          # the picture that is looked at now; a file goes through them
 
     def add(self, t: float, grey: Image.Image) -> None:
@@ -74,7 +125,8 @@ class Scene:
             self.last = before
         else:
             self.last = None
-        self.pics.append((t, small, ImageStat.Stat(small).median[0]))
+        self.pics.append((t, small, ImageStat.Stat(small).median[0], *_edges(small),
+                          small.resize(TONE_SAMPLE, Image.Resampling.NEAREST).tobytes()))
         self.pics = [p for p in self.pics if t - p[0] <= self.keep]
 
     def changed(self, box: list, covers=None) -> bool:
@@ -89,31 +141,53 @@ class Scene:
         if self.at == -1 and self.last is not None:
             others.append(self.last)
         here = covers(now[0]) if covers else []
-        return any(_differs(now, p, box, here + covers(p[0]) if covers else []) for p in others)
+        return any(self._differs(now, p, box, here + covers(p[0]) if covers else []) for p in others)
+
+    def _differs(self, new: tuple, old: tuple, box: list, covered: list) -> bool:
+        place = _cells(box)
+        mask, free, shift = None, None, old[2] - new[2]
+        size = (place[2] - place[0]) * (place[3] - place[1])
+        if covered:
+            free = Image.new("L", SCENE, 255)
+            for c in covered:
+                free.paste(0, _cells(c))
+            mask = free.crop(place)
+            if mask.histogram()[255] < COVER_LEFT * size:
+                return False
+            if free.histogram()[255] >= COVER_LEFT * SCENE[0] * SCENE[1]:
+                shift = ImageStat.Stat(old[1], free).median[0] - ImageStat.Stat(new[1], free).median[0]
+            else:
+                free = None                   # too little is left to measure the brightness on
+        here = new[1].crop(place)
+        marks = ImageChops.subtract(here, old[1].crop(place), 1, 128 + shift).histogram(mask)
+        least = max(SCENE_MIN, SCENE_SHARE * sum(marks))
+        if sum(marks[:128 - SCENE_DELTA]) + sum(marks[128 + SCENE_DELTA + 1:]) < least:
+            return False                      # the quick look; most of the time it is enough
+        curve, uneven = self._tone(new, old, free, shift)
+        if uneven < TONE_UNEVEN:
+            return True                       # the light is the same: this is movement, however little
+        dark = ImageChops.subtract(old[3].crop(place).point(curve), here).histogram(mask)
+        light = ImageChops.subtract(here, old[4].crop(place).point(curve)).histogram(mask)
+        return sum(dark[SCENE_DELTA + 1:]) + sum(light[SCENE_DELTA + 1:]) >= least
+
+    def _tone(self, new: tuple, old: tuple, free: Image.Image | None, shift: float) -> tuple[list[int], float]:
+        """How bright each brightness of the old picture is in the new one, from the places that are free, and how
+        far that is from one change (shift) for all."""
+        if self.tones.get("of") is not new:
+            self.tones = {"of": new}
+        sample = free.resize(TONE_SAMPLE, Image.Resampling.NEAREST).tobytes() if free else None
+        key = (old[0], sample)
+        if key not in self.tones:
+            curve = tone_curve(old[5], new[5], sample)
+            seen = [v for v, f in zip(old[5], sample) if f] if sample else old[5]
+            self.tones[key] = curve, sum(abs(curve[v] - v + shift) for v in seen) / max(1, len(seen))
+        return self.tones[key]
 
 
 def _cells(box: list) -> tuple[int, int, int, int]:
     w, h = SCENE
     x, y = min(w - 1, max(0, int(box[0] * w))), min(h - 1, max(0, int(box[1] * h)))
     return x, y, max(x + 1, min(w, round(box[2] * w))), max(y + 1, min(h, round(box[3] * h)))
-
-
-def _differs(new: tuple, old: tuple, box: list, covered: list) -> bool:
-    place = _cells(box)
-    mask, shift = None, old[2] - new[2]       # the whole picture may have become brighter or darker
-    size = (place[2] - place[0]) * (place[3] - place[1])
-    if covered:
-        free = Image.new("L", SCENE, 255)
-        for c in covered:
-            free.paste(0, _cells(c))
-        mask = free.crop(place)
-        if mask.histogram()[255] < COVER_LEFT * size:
-            return False
-        if free.histogram()[255] >= COVER_LEFT * SCENE[0] * SCENE[1]:
-            shift = ImageStat.Stat(old[1], free).median[0] - ImageStat.Stat(new[1], free).median[0]
-    marks = ImageChops.subtract(new[1].crop(place), old[1].crop(place), 1, 128 + shift).histogram(mask)
-    count = sum(marks[:128 - SCENE_DELTA]) + sum(marks[128 + SCENE_DELTA + 1:])
-    return count >= max(SCENE_MIN, SCENE_SHARE * sum(marks))
 
 
 class Track:
@@ -199,7 +273,7 @@ class Tracker:
                 for m, (kind, _score, sure, box) in enumerate(finds)]
         used_t, used_f, out = set(), set(), []
         for _fit, n, m in sorted((f for f in fits if f[0] is not None), reverse=True):
-            if n in used_t or m in used_f:
+            if n in used_t or m in used_f or not self._went(self.tracks[n], finds[m], scene):
                 continue
             used_t.add(n)
             used_f.add(m)
@@ -219,6 +293,11 @@ class Tracker:
                     k.box, None if k.moved_at is not None else lambda when, me=k: self._covers(me, when))):
                 k.moved_at = t
         return out
+
+    def _went(self, track: Track, find: tuple, scene: Scene | None) -> bool:
+        """What moves can only be at a new place when the picture changed there: else it is something still beside it."""
+        return (track.moved_at is None or scene is None or not find[2] or iou(track.box, find[3]) >= FAINT_IOU
+                or scene.changed(find[3]))
 
     def _covers(self, me: Track, when: float) -> list[list]:
         """Where other moving objects were at that time, and a little around them."""

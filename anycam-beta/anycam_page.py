@@ -20,14 +20,14 @@ log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = (
-    'CFG_UNRESTRICTED_BROWSER', 'COMMUNITY_ENDPOINT', 'INGRESS_PATH',
+    'CFG_UNRESTRICTED_BROWSER', 'COMMUNITY_ENDPOINT', 'CURRENT_VERSION', 'INGRESS_PATH',
 )
 
 HTML = None   # built once on first request
 
 
 def build_html() -> str:
-    js_code = _JS.replace('___BASE___', INGRESS_PATH)
+    js_code = _JS.replace('___BASE___', INGRESS_PATH).replace('___VERSION___', CURRENT_VERSION)
     js_code = js_code.replace('___UNRESTRICTED___',
                                'true' if CFG_UNRESTRICTED_BROWSER else 'false')
     # 2.6.6 (B5): never filled before, so the literal placeholder read as a
@@ -44,6 +44,9 @@ html.embed #cam-grid{{grid-template-columns:1fr!important;padding:0!important}}
 #ha-restart-bar{{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 14px;
   background:var(--surface2);border-bottom:1px solid var(--border);font-size:.85rem}}
 #ha-restart-bar span{{flex:1 1 220px;min-width:0}}
+/* above every window: it is only shown while one is open */
+#update-bar{{position:fixed;top:0;left:0;right:0;z-index:9500;display:flex;flex-wrap:wrap;min-height:34px;align-items:center;justify-content:center;
+  gap:12px;padding:6px 14px;background:var(--surface2);border-bottom:1px solid var(--border);font-size:.85rem}}
 :root{{
   --bg:#111318;--surface:#1e2029;--surface2:#272a35;--border:#2e3140;
   --primary:#5b8af5;--primary-dim:#3a5dbf;--green:#4caf7d;--yellow:#f5b942;
@@ -574,6 +577,9 @@ header h1{{cursor:pointer}}
   <span>Restart Home Assistant to add AnyCam's cameras to Home Assistant.</span>
   <button class="btn btn-primary btn-sm" id="ha-restart-btn" onclick="haRestart()">Restart Home Assistant</button>
 </div>
+
+<div id="update-bar" role="status" style="display:none"><span>AnyCam was updated.</span>
+  <button class="btn btn-primary btn-sm" onclick="location.reload()">Reload</button></div>
 
 <div id="ai-over-bar" role="status" style="display:none">The processor is overloaded. The AI checks fewer
   frames until that ends, and it can miss things. Cameras and recordings go on.</div>

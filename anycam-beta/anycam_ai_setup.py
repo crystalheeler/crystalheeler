@@ -35,7 +35,7 @@ NEEDS = ('DATA_DIR',)
 
 KINDS = ("animal", "carried", "electronics", "person", "sports", "vehicle")      # as in file names
 # CrystalHeeler, 2026-12-30: how sure the AI must be of each kind at least once, in percent
-CONFIDENCE = {"animal": 20, "carried": 50, "electronics": 50, "person": 35, "sports": 50, "vehicle": 35}
+CONFIDENCE = {"animal": 20, "carried": 50, "electronics": 50, "person": 35, "sports": 20, "vehicle": 35}
 CONFIDENCE_RANGE = (20, 90)          # the models' finds under 20% never reach AnyCam
 DEFAULTS = {"enabled": False, "model": "nanodet-320", "objects": ["animal", "person", "vehicle"],
             "save_raw": True, "boxes": False, "small_motion": True, "confidence": CONFIDENCE,

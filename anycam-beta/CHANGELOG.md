@@ -1,3 +1,17 @@
+## 5.0.0-rc13
+
+A camera that adjusts its brightness no longer makes parked vehicles move.
+
+### Fixed
+
+- **Things that stand still counted as moving when the camera adjusted its brightness,** for example when a car or a person came close to it. Dark and light places change by different amounts then. AnyCam now measures how much each did and takes that out before it compares the pictures. In the same light nothing changes: moving a little is still enough.
+- **A moving object's box could jump onto something parked beside it,** which then counted as moving. It now only goes to a new place where the picture changed.
+- **An open AnyCam page kept the old version after an update.** It now loads again by itself. While a recording, a live view, a window or another tab is open, it shows "AnyCam was updated" with a Reload button instead.
+
+### Changed
+
+- New installs start with a confidence of 20% for sports items, because a ball is small in the picture. An existing install keeps its own setting.
+
 ## 5.0.0-rc12
 
 One simple rule for movement, and boxes that stay on the right object.

@@ -620,7 +620,7 @@ if "display:flexbox" in src.replace(" ", "") or "display: flexbox" in src:
 # page must be checked here or named as an exemption, so a new one is reviewed.
 R10_SCROLL = {".modal", "#zone-panel"}        # fit the screen's height, scroll inside
 R10_WIDTH = {".modal", ".cs-modal"}           # width capped by the screen
-R10_BARS = {"#focus-bar"}                     # grow, never a fixed height
+R10_BARS = {"#focus-bar", "#update-bar"}                     # grow, never a fixed height
 R10_TOASTS = {"#toast"}                       # never wider than the screen
 R10_EXEMPT = {"#card-drop-line": "a 2 px drop line",
               "#ai-svg": "follow-boxes, laid exactly over the live picture; not clickable",
