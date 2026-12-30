@@ -4160,7 +4160,7 @@ try {
     window.addEventListener('pagehide', () => window.top.removeEventListener('location-changed', _alertLinkMoved));
   }
 } catch (e) { /* another origin */ }
-_alertLink();
+_alertLinkMoved();        // 5.0.0-rc11: once the whole script has run; the player's part comes further down
 
 /* The follow-boxes: from the newest frame the AI checked, so they can trail
  * something fast. Dashed: it does not move. Off costs nothing. */

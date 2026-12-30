@@ -1,3 +1,12 @@
+## 5.0.0-rc11
+
+Two fixes. What AnyCam detects and records, and every setting, stay as they are.
+
+### Fixed
+
+- **The AI could run seconds behind the cameras.** With several cameras on a Raspberry Pi 4, comparing the pictures kept AnyCam so busy that the live video waited to be read, until the stream broke off and started again. Recordings then started late, sometimes after the car or person was gone, and the boxes sat in the wrong place. The same comparison now takes about a fifth of the time and gives the same results.
+- **Watch recording works when AnyCam isn't open yet.** The link opened AnyCam but not the recording.
+
 ## 5.0.0-rc10
 
 Fewer wrong labels, and a player that shows what the AI saw.

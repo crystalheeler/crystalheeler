@@ -198,12 +198,12 @@ def evaluate(camera_id: str, flags: bytes, grid: tuple, outside_pct: float,
     for z, cells in masks(camera_id, grid):
         if z["level"] <= 0 or not cells:
             continue
-        pct = 100.0 * sum(flags[i] for i in cells) / len(cells)
+        pct = 100.0 * sum(map(flags.__getitem__, cells)) / len(cells)
         out.append((z["name"], pct, level_pct(z["level"])))
     if not zones_only(camera_id):
         cells = outside_cells(camera_id, grid)
         if cells:
-            pct = 100.0 * sum(flags[i] for i in cells) / len(cells)
+            pct = 100.0 * sum(map(flags.__getitem__, cells)) / len(cells)
             out.append((None, pct, outside_pct))
     return out
 

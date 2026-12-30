@@ -13,6 +13,7 @@ here before it is used, so nothing else can get in. The settings are in
 /data/ai.json. No model, no AI: the motion engine then does everything itself.
 """
 import asyncio
+import functools
 import hashlib
 import io
 import json
@@ -102,9 +103,14 @@ def model_path(model: str) -> Path:
 
 def installed(model: str) -> bool:
     """Is everything this model needs here?"""
+    return all(map(os.path.exists, _needed(ai_dir(), model)))
+
+
+@functools.lru_cache(maxsize=16)
+def _needed(folder: Path, model: str) -> tuple[str, ...]:
+    """The files themselves are looked for every time; this only keeps their names (asked 100 times a second)."""
     path = model_path(model)
-    return ((lib_dir() / "complete").exists() and path.with_suffix(".param").exists()
-            and path.with_suffix(".bin").exists())
+    return str(lib_dir() / "complete"), str(path.with_suffix(".param")), str(path.with_suffix(".bin"))
 
 
 def _missing(model: str) -> list[tuple]:

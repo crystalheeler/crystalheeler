@@ -14,15 +14,21 @@ import asyncio
 import collections
 import datetime
 import io
+import itertools
 import json
 import logging
+import math
 import os
 import re
 import time
-from PIL import Image
+from PIL import Image, ImageChops
 from aiohttp import web
 from pathlib import Path
 
+try:
+    import fcntl                # Linux, the add-on's platform
+except ImportError:
+    fcntl = None
 from anycam_host import H, read_store, write_store
 import anycam_focus
 from anycam_go2rtc import _go2rtc_profiles      # 3.0.0-rc1.2: it moved there
@@ -539,7 +545,7 @@ def _motion_light_dir(prev: tuple, curr: tuple, flags: bytes) -> tuple[float, fl
     """(share of the changed cells that got brighter, their mean grey-level change,
     their share of the box around them)."""
     pa, ca = prev[0], curr[0]
-    idx = [i for i, f in enumerate(flags) if f]
+    idx = list(itertools.compress(range(len(flags)), flags))
     if not idx:
         return 0.5, 0.0, 0.0
     deltas = [ca[i] - pa[i] for i in idx]
@@ -754,6 +760,7 @@ def _motion_reset_prev(camera_id: str) -> None:
 MOTION_GRID = (64, 48)          # 3,072 cells; a person at 20 m covers several
 MOTION_PIXEL_DELTA = 24         # of 255: smaller differences are sensor noise
 MOTION_LIGHT_FRACTION = 0.75    # change spread over more of the picture = light
+_ANY = [0] + [1] * 255         # a lookup table: anything but 0 becomes 1
 MOTION_REGIONS = (4, 4)         # the picture in 16 areas, for MOTION_LIGHT_FRACTION
 MOTION_REGION_CHANGED = 0.10    # an area counts as changed at 10% of its cells
 MOTION_COMPARE_S = 1.0          # snapshot path: at most one decode per second
@@ -798,7 +805,9 @@ def _motion_thumb(jpeg: bytes, grid: tuple[int, int] = MOTION_GRID) -> tuple[byt
 def _motion_thumb_gray(pixels: bytes) -> tuple[bytes, float, float]:
     """(pixels, mean, spread) for a MOTION_GRID greyscale picture."""
     mean = sum(pixels) / len(pixels)
-    spread = (sum((v - mean) ** 2 for v in pixels) / len(pixels)) ** 0.5
+    # 5.0.0-rc11: one step per grey level, not per cell (4 pictures a second per camera)
+    counts = Image.frombytes("L", (len(pixels), 1), pixels).histogram()
+    spread = (sum(n * (v - mean) ** 2 for v, n in enumerate(counts) if n) / len(pixels)) ** 0.5
     return pixels, mean, max(spread, 1.0)
 
 
@@ -822,6 +831,29 @@ def _motion_diff(prev: tuple[bytes, float, float],
     return changed, spread
 
 
+def _same_range(a: int, ma: float, sa: float, mc: float, sc: float, limit: float) -> tuple[int, int]:
+    """The grey levels (first, last) that count as unchanged from level a; none: last < first.
+
+    The difference only grows away from its middle, so both ends are found
+    near it with the comparison itself.
+    """
+    def same(c: int) -> bool:
+        return abs((c - mc) / sc - (a - ma) / sa) <= limit
+    middle, reach = mc + (a - ma) / sa * sc, limit * sc
+    first, last = math.ceil(middle - reach), math.floor(middle + reach)
+    while same(first - 1):
+        first -= 1
+    while first <= last and not same(first):
+        first += 1
+    while same(last + 1):
+        last += 1
+    while last >= first and not same(last):
+        last -= 1
+    if last < 0 or first > 255 or last < first:
+        return 255, 254                       # every level is a change
+    return max(first, 0), min(last, 255)
+
+
 def _motion_cells(prev: tuple[bytes, float, float],
                   curr: tuple[bytes, float, float]) -> tuple[bytearray, float, float]:
     """(flags, changed, spread): _motion_diff, plus one flag byte per changed cell.
@@ -834,16 +866,22 @@ def _motion_cells(prev: tuple[bytes, float, float],
     rx, ry = MOTION_REGIONS
     # MOTION_PIXEL_DELTA is in grey levels at the previous picture's contrast.
     limit = MOTION_PIXEL_DELTA / sa
-    per_region = [0] * (rx * ry)
-    flags = bytearray(len(ca))
-    changed = 0
-    for i, (a, c) in enumerate(zip(pa, ca)):
-        if abs((c - mc) / sc - (a - ma) / sa) > limit:
-            changed += 1
-            flags[i] = 1
-            y, x = divmod(i, gw)
-            per_region[(y * ry // gh) * rx + (x * rx // gw)] += 1
-    region_cells = (gw // rx) * (gh // ry)
+    # 5.0.0-rc11: the same comparison as before, cell by cell, but made once per
+    # grey level and looked up by Pillow. In Python, cell by cell, this kept the
+    # main process so busy on a Pi 4 that the video waited to be read.
+    before, now = Image.frombytes("L", (gw, gh), pa), Image.frombytes("L", (gw, gh), ca)
+    first, last = [0] * 256, [255] * 256
+    for a, n in enumerate(before.histogram()):
+        if n:
+            first[a], last[a] = _same_range(a, ma, sa, mc, sc, limit)
+    marks = ImageChops.add(ImageChops.subtract(before.point(first), now),
+                           ImageChops.subtract(now, before.point(last))).point(_ANY)
+    flags = bytearray(marks.tobytes())
+    changed = sum(flags)
+    w, h = gw // rx, gh // ry
+    per_region = [marks.crop((x * w, y * h, (x + 1) * w, (y + 1) * h)).histogram()[1]
+                  for y in range(ry) for x in range(rx)] if changed else [0] * (rx * ry)
+    region_cells = w * h
     busy = sum(1 for n in per_region if n >= MOTION_REGION_CHANGED * region_cells)
     return flags, changed / len(ca), busy / len(per_region)
 
@@ -1625,6 +1663,14 @@ async def _motion_throttle(camera: dict) -> None:
         await _throttle_wait_if_needed(camera.get("ip", ""), secs, "motion")
 
 
+def _widen(pipe: int) -> None:
+    """5.0.0-rc11: room for a whole frame, so ffmpeg hands it over at once and goes on reading the camera."""
+    try:
+        fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, 1 << 20)
+    except (AttributeError, OSError) as ex:
+        log.debug(f"AI: the frame pipe keeps its usual size: {ex}")
+
+
 async def _ai_frames(camera_id: str, pipe: int) -> None:
     """5.0.0 (C48): pass the detector's second output, whole small frames, to the AI."""
     size = AI_FRAME[0] * AI_FRAME[1] * 3 // 2
@@ -1676,6 +1722,7 @@ async def _motion_detector(camera_id: str, url: str) -> None:
         try:
             if with_ai:
                 ends = list(os.pipe())
+                _widen(ends[0])
             proc = await asyncio.create_subprocess_exec(
                 "ffmpeg", "-nostdin", "-loglevel", "error",
                 "-rtsp_transport", "tcp", "-timeout", "8000000",
@@ -1895,9 +1942,12 @@ def _motion_area_now(camera_id: str) -> float:
     return _motion_area_pct(_motion_cfg(camera_id)["level"] + _motion_boost(camera_id))
 
 
+_FROM_GREY = bytes(abs(v - 128) for v in range(256))
+
+
 def _motion_chroma(uv: bytes) -> float:
     """Mean distance of the colour planes from neutral (128): 0 = grey."""
-    return sum(abs(v - 128) for v in uv) / max(len(uv), 1)
+    return sum(uv.translate(_FROM_GREY)) / max(len(uv), 1)
 
 
 def _motion_jpeg_chroma(jpeg: bytes) -> float | None:

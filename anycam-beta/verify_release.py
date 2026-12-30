@@ -340,7 +340,9 @@ CONTRACTS = {
     "_motion_buffer":        ['"-c:v", "copy"', "_TsBuffer()", "rec_queue",
                               "_motion_write", "_stop_proc"],
     # 3.4.0 (C17): the comparison moved to _motion_cells, which also flags each cell
-    "_motion_cells":         ["MOTION_PIXEL_DELTA", "MOTION_REGIONS", "/ sa", "/ sc"],
+    # 5.0.0-rc11: ... and _same_range holds its formula, once per grey level
+    "_motion_cells":         ["MOTION_PIXEL_DELTA / sa", "MOTION_REGIONS", "_same_range(a, ma, sa, mc, sc, limit)"],
+    "_same_range":           ["(c - mc) / sc - (a - ma) / sa) <= limit"],
     "_motion_diff":          ["_motion_cells(prev, curr)"],
     "_motion_judge":         ["MOTION_LIGHT_FRACTION", "_motion_area_now(camera_id)"],
     # 2.6.7: night boost (C15).

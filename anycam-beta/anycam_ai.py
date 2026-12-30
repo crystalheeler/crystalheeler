@@ -247,10 +247,10 @@ def small_motion(camera_id: str, now: float, frame: bytes) -> tuple[list, list] 
         return None
     if now < st["rest"]:
         return None
-    cells = watched_cells(camera_id)
+    cells = watched_cells(camera_id) if groups else None
     gw, gh = anycam_zones.ZONE_GRID
     boost, levels = anycam_motion._motion_boost(camera_id), {}
-    for z, inside in anycam_zones.masks(camera_id, anycam_zones.ZONE_GRID):
+    for z, inside in anycam_zones.masks(camera_id, anycam_zones.ZONE_GRID) if groups else ():
         if z["level"] > 0:
             levels.update({i: max(z["level"], levels.get(i, 0)) for i in inside})
     overall = anycam_motion._motion_area_now(camera_id)

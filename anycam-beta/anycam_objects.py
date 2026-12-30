@@ -16,6 +16,7 @@ cells and the two pictures, and keeps the result in the camera's motion state.
 Pure Python: at 128 x 96 cells a comparison with a person in it groups a few
 hundred cells.
 """
+import itertools
 import math
 
 OBJ_LINK = 2                  # changed cells this many cells apart belong to one object
@@ -38,7 +39,7 @@ def find_objects(flags: bytes, prev: bytes, curr: bytes, grid: tuple[int, int]) 
     prev, curr: the two grey pictures of the comparison (same size as flags).
     """
     gw, gh = grid
-    idx = [i for i, f in enumerate(flags) if f]
+    idx = list(itertools.compress(range(len(flags)), flags))
     if not idx:
         return []
     if len(idx) > OBJ_MAX_CELLS * gw * gh:
