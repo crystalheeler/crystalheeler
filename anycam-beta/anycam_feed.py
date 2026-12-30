@@ -53,7 +53,8 @@ PAUSED_RECHECK_S = 60.0  # a down camera pre-warm let go is asked this often whe
 ALERT_CHOICES = {"5s": 5, "10s": 10, "15s": 15, "30s": 30, "1min": 60, "2min": 120,
                  "5min": 300, "10min": 600, "15min": 900, "30min": 1800, "1h": 3600,
                  "2h": 7200, "6h": 21600, "12h": 43200, "24h": 86400}
-ALERT_FILE = "feed_alerts.json"     # camera id -> "global", "off" or a key of ALERT_CHOICES
+ALERT_FILE = "feed_alerts.json"     # camera id -> "off" or a key of ALERT_CHOICES
+ALERT_TAB_KEY = "_configuration_tab"   # ... and the Configuration tab's choice they were made under
 NOTE_PREFIX = "anycam_feed_"
 PUSH_RE = re.compile(r"^mobile_app_[a-z0-9_]+$")
 
@@ -75,24 +76,46 @@ def _alerts_path() -> Path:
 
 
 def _alerts_load() -> None:
-    """Read the per-camera choices once. Blocking (small file)."""
+    """Read the per-camera choices once. Blocking (small file).
+
+    5.0.0-rc9 (C49, CrystalHeeler, 2026-12-29): a camera's own choice counts until
+    the Configuration tab's is changed; then every camera follows the tab again,
+    but one that is Off stays off (2026-12-30).
+    """
     if _ALERTS_LOADED["done"]:
         return
     _ALERTS_LOADED["done"] = True
     try:
         data = json.loads(_alerts_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
+        data = {}
+    except OSError as ex:
+        log.warning(f"FEED: could not read {ALERT_FILE}: {ex}")
         return
-    if isinstance(data, dict):
-        _ALERTS.update({str(k): str(v) for k, v in data.items()
-                        if v == "off" or v in ALERT_CHOICES})
+    if not isinstance(data, dict):
+        data = {}
+    before, tab = data.pop(ALERT_TAB_KEY, None), global_alert()
+    own = {str(k): str(v) for k, v in data.items() if v == "off" or v in ALERT_CHOICES}
+    if before is not None and before != tab:
+        off = {k: v for k, v in own.items() if v == "off"}
+        if len(own) > len(off):
+            log.info(f"FEED: the Configuration tab's alert changed from {before} to {tab}: "
+                     f"{len(own) - len(off)} camera(s) with their own time follow it again")
+        own = off
+    _ALERTS.update(own)
+    if before != tab:
+        try:
+            _alerts_save()
+        except OSError as ex:
+            log.warning(f"FEED: could not save {ALERT_FILE}: {ex}")
 
 
 def _alerts_save() -> None:
     """Write the per-camera choices. Blocking (small file)."""
     path = _alerts_path()
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(_ALERTS, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.write_text(json.dumps({**_ALERTS, ALERT_TAB_KEY: global_alert()}, indent=1, sort_keys=True),
+                   encoding="utf-8")
     tmp.replace(path)
 
 
@@ -117,11 +140,14 @@ def alert_after_s(camera_id: str) -> int | None:
 
 
 async def push_services() -> list[str]:
+    """Where the feed lost alert goes. Empty when its push is off."""
+    return await phones() if CFG_FEED_PUSH else []
+
+
+async def phones() -> list[str]:
     """4.7.1: the notify service of every phone and tablet with the Home
     Assistant app ("mobile_app_x"), asked at each alert so a new phone is
-    included. Empty when push is off."""
-    if not CFG_FEED_PUSH:
-        return []
+    included."""
     try:
         domains = await anycam_motion._ha_api("GET", "services")
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as ex:
@@ -363,6 +389,7 @@ async def feed_loop() -> None:
     """Read go2rtc's counters every second, for the life of the add-on."""
     from yarl import URL
     timeout = aiohttp.ClientTimeout(total=5)
+    await asyncio.to_thread(_alerts_load)     # a changed Configuration tab value counts from the start
     await asyncio.sleep(FIRST_CHECK_S)
     recheck: asyncio.Task | None = None
     async with anycam_go2rtc._go2rtc_session(timeout=timeout) as session:
@@ -615,7 +642,7 @@ async def api_feed_all(request: web.Request) -> web.Response:
 
 def _choices() -> list[dict]:
     g = global_alert()
-    return ([{"value": "global", "label": f"As in the Configuration tab ({g})"},
+    return ([{"value": "global", "label": f"{'Off' if g == 'off' else g} (See App Settings Config Tab)"},
              {"value": "off", "label": "Off"}]
             + [{"value": k, "label": k} for k in ALERT_CHOICES])
 

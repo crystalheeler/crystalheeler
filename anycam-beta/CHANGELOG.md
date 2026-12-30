@@ -1,3 +1,34 @@
+## 5.0.0-rc9
+
+The AI looks at every camera, each object type has its own confidence, and it can send alerts.
+
+### Added
+
+- **Once-a-second looks.** While nothing moves on any camera, the AI looks at each camera about once a second, at the whole picture. Something you record that moved by a quarter of its own size since an earlier look starts the AI there. What only appears or stays where it is does not. A camera with only a 4K stream is looked at with each new snapshot instead, and a find starts a recording.
+- **Confidence for each object type,** from 20% to 90%, for all cameras. At first: person 35%, animal 20%, vehicle 35%, the others 50%. It counts for live video, the once-a-second looks and recordings checked afterward. It replaces the fixed 48%.
+- **Alerts by object type.** A Home Assistant notification, and one on every phone with the app, when the AI recognizes what you chose. Once per event; a second type in the same event changes the notification without a sound. The button in it opens that camera. All alerts are off at first.
+- **A switch for the small-movement check,** on at first.
+- **A notice when the AI's files are missing,** with a Download again button. AnyCam no longer downloads them by itself.
+- **Global Settings** in a camera's settings opens the Configuration tab.
+
+### Changed
+
+- **A triggered camera gets all of the AI's time.** Several share it evenly. The once-a-second looks stop everywhere until all are done, also for motion on a camera with only a 4K stream. Recordings are checked last.
+- **Save raw detections covers everything the AI turns down,** also what the small-movement check or a once-a-second look started. This makes more files.
+- **The small-movement check** uses a zone's own sensitivity inside it. A place where it found nothing is still ignored longer each time, but no longer grows.
+- **An event stays together.** If the AI recognizes something in one of its files, the others are kept with it.
+- **A file can be up to twice the file length.** Set to 30 seconds, 40 seconds make one file, and 95 seconds one of 60 and one of 35. This also applies with the AI off.
+- **Recordings of cameras with only a 4K stream are checked at one frame a second** instead of about one in four. This takes longer than the recording itself on a Raspberry Pi 4. A type counts when it is found in 2 frames, or in one with 60% or more.
+- **The camera settings window is new:** framed sections, explanations behind an info button, and marks on the sliders for the biggest recent movement. Defaults asks first, and also resets the feed lost alert.
+- **Changing Alert After in the Configuration tab** replaces the time set on each camera. Cameras set to Off stay off.
+
+### Known issues
+
+- **Lower confidence finds more and makes more mistakes.**
+- **The AI can miss things.** Distant headlights at night, small or distant animals and birds are the hardest.
+- **Carried objects, sports and electronics** were not tested on real recordings.
+- **Many cameras with motion at the same time** can overload a Raspberry Pi 4.
+
 ## 5.0.0-rc8
 
 Motion detection now wakes an AI, and the AI decides. It is off until you turn it on.

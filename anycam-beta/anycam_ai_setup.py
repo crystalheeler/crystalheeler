@@ -33,8 +33,12 @@ log = logging.getLogger("anycam")
 NEEDS = ('DATA_DIR',)
 
 KINDS = ("animal", "carried", "electronics", "person", "sports", "vehicle")      # as in file names
+# CrystalHeeler, 2026-12-30: how sure the AI must be of each kind at least once, in percent
+CONFIDENCE = {"animal": 20, "carried": 50, "electronics": 50, "person": 35, "sports": 50, "vehicle": 35}
+CONFIDENCE_RANGE = (20, 90)          # the models' finds under 20% never reach AnyCam
 DEFAULTS = {"enabled": False, "model": "nanodet-320", "objects": ["animal", "person", "vehicle"],
-            "save_raw": True, "boxes": False}
+            "save_raw": True, "boxes": False, "small_motion": True, "confidence": CONFIDENCE,
+            "alerts": [], "alert_push": True}
 SETTINGS: dict = {**DEFAULTS}
 
 # ── what is downloaded: (address, SHA-256, bytes) ────────────────────────────
@@ -125,6 +129,11 @@ def on() -> bool:
     return bool(SETTINGS["enabled"]) and installed(SETTINGS["model"])
 
 
+def missing() -> bool:
+    """Turned on, but its files are gone, and nobody has asked for them again yet."""
+    return bool(SETTINGS["enabled"]) and not installed(SETTINGS["model"]) and DOWNLOAD["state"] != "downloading"
+
+
 # ── the settings ─────────────────────────────────────────────────────────────
 def _file() -> Path:
     return DATA_DIR / "ai.json"
@@ -132,19 +141,37 @@ def _file() -> Path:
 
 def clean(data: dict) -> dict:
     """The settings in data that are valid; the others keep what they are."""
-    out = {k: data[k] for k in ("enabled", "save_raw", "boxes") if isinstance(data.get(k), bool)}
+    out = {k: data[k] for k in ("enabled", "save_raw", "boxes", "small_motion", "alert_push")
+           if isinstance(data.get(k), bool)}
     if data.get("model") in MODELS:
         out["model"] = data["model"]
-    if isinstance(data.get("objects"), list):
-        out["objects"] = [k for k in KINDS if k in data["objects"]]
+    for name in ("objects", "alerts"):
+        if isinstance(data.get(name), list):
+            out[name] = [k for k in KINDS if k in data[name]]
+    if isinstance(data.get("confidence"), dict):
+        least, most = CONFIDENCE_RANGE
+        out["confidence"] = {**SETTINGS["confidence"], **{
+            k: v for k, v in data["confidence"].items()
+            if k in KINDS and isinstance(v, int) and not isinstance(v, bool) and least <= v <= most}}
     return out
+
+
+def start_scores() -> dict[str, float]:
+    """How sure a find of each kind must be, as the models say it (0 to 1)."""
+    return {k: v / 100 for k, v in SETTINGS["confidence"].items()}
+
+
+def alert_kinds() -> list[str]:
+    """The kinds that alert: only those that are recorded can."""
+    return [k for k in SETTINGS["alerts"] if k in SETTINGS["objects"]]
 
 
 def load() -> None:
     """Read the settings (start-up)."""
     data = read_store(_file())
     SETTINGS.clear()
-    SETTINGS.update({**DEFAULTS, **(clean(data) if isinstance(data, dict) else {})})
+    SETTINGS.update(DEFAULTS)
+    SETTINGS.update(clean(data) if isinstance(data, dict) else {})
 
 
 def save(change: dict) -> None:

@@ -44,7 +44,8 @@ NEEDS = (
     'snap_loop', '_card_key',
     'disk_recording_allowed',          # C37 (anycam_disk imports this file)
     # 5.0.0 (C48; anycam_ai imports this file)
-    'ai_awake', 'ai_frame', 'ai_live', 'ai_motion', 'ai_recording_saved', 'ai_stream_ended',
+    'ai_awake', 'ai_frame', 'ai_live', 'ai_motion', 'ai_ready', 'ai_recording_saved', 'ai_snapshot',
+    'ai_stream_ended',
     'AI_FRAME', 'AI_FRAME_GAP_S',
     'ha_event',                        # D11 (anycam_ha imports this file)
 )
@@ -97,6 +98,8 @@ def _motion_on_frame(camera_id: str, frame: bytes) -> None:
         _motion_tick(camera_id, ms, now_m)
         return
     ms["snap_cmp_t"] = now_m
+    if ai_ready() and _motion_detect_source(CAMERAS.get(camera_id) or {}) is None:
+        ai_snapshot(camera_id, frame)          # 5.0.0-rc9 (C48): the once-a-second look
     chroma = _motion_jpeg_chroma(frame)
     if chroma is not None:
         _motion_night_observe(camera_id, chroma, now_m)
@@ -1349,7 +1352,9 @@ def _motion_zones_payload(camera_id: str) -> dict:
         "zones_only": cfg["zones_only"],
         "zone_max": anycam_zones.ZONE_MAX,
         "zone_min_cells": anycam_zones.ZONE_MIN_CELLS,
-        "zone_peaks": [{"name": n, "peak": round(p, 2), "need": round(need, 2)}
+        # level: the lowest slider setting that records the peak (5.0.0-rc9, C49)
+        "zone_peaks": [{"name": n, "peak": round(p, 2), "need": round(need, 2),
+                        "level": _motion_level_for_pct(p, _motion_boost(camera_id)) if p > 0 else None}
                        for n, (p, need) in peaks.items()],
         "recording_zone": ms.get("rec_zone") if ms.get("recording") else None,
     }
@@ -2500,7 +2505,7 @@ async def _rec_abandoned(camera_id: str, ms: dict, turn: object,
 async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     """Start an ffmpeg recording subprocess for this camera (stream-copy, full quality).
 
-    2.6.6: the segment muxer starts a new file every clip_s seconds
+    2.6.6: the segment muxer starts a new file every clip_s seconds (5.0.0-rc9: 2 x)
     while motion continues (build plan C12). Files are
     <camera>-<date>-<time>-part01.mp4, part02, ...: a new event gets a new
     date and time; a higher part number is a continuation. 2.6.7: <camera>
@@ -2551,7 +2556,11 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
             await asyncio.to_thread(_rec_zones_save)
         except OSError as ex:
             log.warning(f"Motion: could not save {_rec_zones_file()}: {ex}")
-    seg_args = ["-f", "segment", "-segment_time", str(cfg["clip_s"]),
+    # 5.0.0-rc9 (CrystalHeeler, 2026-12-30): an event a little longer than the file
+    # length stays in one file: a file may be twice as long. 30 s: 40 s is one
+    # file, 95 s is 60 and 35 s.
+    file_s = 2 * cfg["clip_s"]
+    seg_args = ["-f", "segment", "-segment_time", str(file_s),
                 "-segment_start_number", "1", "-reset_timestamps", "1",
                 "-segment_format", "mp4",
                 "-segment_format_options", "movflags=+faststart",
@@ -2572,7 +2581,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
                  if want_s > MOTION_PREROLL_S + held + 1e-6 else "")
         log.info(f"Motion [{camera_id}]: recording started{by} → {clip} (from "
                  f"{pre_s:.1f} s before the motion{light}; a new file every "
-                 f"{cfg['clip_s']} s while motion continues)")
+                 f"{file_s} s while motion continues)")
         try:
             writer = await asyncio.create_subprocess_exec(
                 "ffmpeg", "-nostdin", "-loglevel", "warning",
@@ -2596,7 +2605,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
         return
     log.info(f"Motion [{camera_id}]: recording started{by} → {clip} (no pre-roll: the "
              f"recording stream is not running yet; a new file every "
-             f"{cfg['clip_s']} s while motion continues)")
+             f"{file_s} s while motion continues)")
     try:
         src = await _go2rtc_relay(camera_id, url)     # 3.3.0 (C4)
         proc = await asyncio.create_subprocess_exec(

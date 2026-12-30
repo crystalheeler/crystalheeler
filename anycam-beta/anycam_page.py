@@ -333,32 +333,73 @@ header h1{{cursor:pointer}}
 .modal-btns{{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;position:sticky;bottom:-20px;margin:0 -20px -20px;padding:10px 20px 20px;background:var(--surface)}}
 /* 2.6.6 camera settings (cog menu) */
 .cs-modal{{width:min(440px,calc(100vw - 32px))}}
-.cs-section{{font-size:.7rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-dim);margin-top:4px}}
-.cs-label{{display:flex;justify-content:space-between;font-size:.84rem}}
 .cs-val{{font-weight:700;color:var(--primary);min-width:2.5em;text-align:right}}
-.cs-slider{{position:relative}}
-.cs-modal .cs-slider input[type=range]{{width:100%;padding:0;border:none;background:transparent;accent-color:var(--primary);cursor:pointer}}
 .cs-mode{{font-size:12px;color:var(--text-dim);margin-top:4px}}
 .cs-mode.cs-night{{color:var(--blue)}}
 .cs-night-note{{font-size:12px;color:var(--orange);margin-top:4px}}
 .cs-degraded{{font-size:12px;color:var(--orange);border:1px solid var(--orange);border-radius:6px;padding:6px 8px;margin:4px 0 8px}}
 .cs-peak-mark{{position:absolute;top:-2px;width:3px;height:22px;margin-left:-1px;background:var(--orange);border-radius:2px;pointer-events:none}}
-.cs-ends{{display:flex;justify-content:space-between;font-size:.7rem;color:var(--text-dim);margin-top:-6px}}
 .cs-peak{{font-size:.78rem;color:var(--orange);min-height:1.2em}}
 .cs-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}}
 .cs-modal label{{display:flex;flex-direction:column;gap:4px;font-size:.76rem;color:var(--text-dim)}}
 .cs-modal select{{background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:.86rem;padding:7px 8px}}
 .cs-help{{font-size:.72rem;color:var(--text-dim);line-height:1.45}}
-.cs-global{{font-size:.78rem;color:var(--yellow);border:1px solid var(--yellow);border-radius:8px;padding:8px 10px}}
 .cs-error{{font-size:.78rem;color:var(--red);min-height:1em}}
 .cs-modal input:disabled,.cs-modal select:disabled{{opacity:.45;cursor:not-allowed}}
 /* 3.4.0 (C17): zones in the settings panel */
-.cs-zone{{display:grid;grid-template-columns:1fr 1.4fr auto;align-items:center;gap:8px;font-size:.82rem}}
-.cs-zone-name{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
-.cs-zone input[type=range]{{width:100%;padding:0;border:none;background:transparent;accent-color:var(--primary)}}
 .cs-modal label.cs-check{{flex-direction:row;align-items:center;gap:8px;font-size:.84rem;color:var(--text)}}
 /* 3.7.0-rc2.0 (B28): .modal input sets width 100%, which pushed the box away from its text */
 .modal label.cs-check input[type=checkbox]{{width:auto;flex:0 0 auto;margin:0;padding:0;accent-color:var(--primary)}}
+/* 5.0.0-rc9 (C49): the cog menu: framed sections with title bars, no scrolling with one or two zones */
+.cog{{padding:0;gap:0;line-height:1.35;width:min(460px,calc(100vw - 32px))}}
+.cog-top{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 10px;padding:11px 14px 9px}}
+.cog-top h3{{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.cog-lock{{font-size:.76rem;color:var(--yellow);display:flex;align-items:center;gap:6px;white-space:nowrap}}
+.cog-sec{{border:1px solid #3d4156;border-radius:10px;overflow:hidden;background:#191b23;margin:0 10px 7px}}
+.cog-h{{display:flex;align-items:center;gap:6px;min-height:34px;padding:4px 6px 4px 11px;background:#2b2f3d;border-bottom:1px solid #3d4156}}
+.cog-h h4{{font-size:.84rem;font-weight:650}}
+.cog-h .btn{{color:var(--text);border-color:#4a4f66;background:var(--surface);white-space:nowrap}}
+.cog-h .cs-mode{{margin:0 0 0 auto;font-size:.72rem}}
+.cog-gap{{margin-left:auto}}
+.cog-i{{width:26px;height:26px;flex:none;border:0;border-radius:50%;background:none;color:var(--text-dim);cursor:pointer;display:grid;place-items:center}}
+.cog-i:hover,.cog-i[aria-expanded=true]{{color:var(--primary)}}
+.cog-ptz{{margin:0 auto;font-size:.7rem;font-weight:700;line-height:1.15;color:var(--yellow);text-align:center}}
+.cog-b{{padding:7px 11px;display:flex;flex-direction:column;gap:5px}}
+.cog-help{{font-size:.76rem;line-height:1.45;color:#9a9fb8;background:#13151b;border-radius:7px;padding:7px 9px}}
+.cog-r{{display:grid;grid-template-columns:126px minmax(0,1fr) 2.2em;align-items:center;gap:9px;font-size:.82rem;min-height:28px}}
+.cog-r.two{{grid-template-columns:126px minmax(0,1fr)}}
+.cog-r>:first-child{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.cog .cog-b label{{display:block;font-size:.82rem;color:var(--text)}}
+.cog .cog-b label.cs-check{{display:flex}}
+.cog .cog-b input:not([type=range],[type=checkbox]),.cog .cog-b select{{height:28px;min-width:0;padding:4px 8px;font-size:.82rem}}
+.cog .cog-b .cog-sl input[type=range]{{display:block;width:100%;margin:0;padding:0;border:none;background:transparent;accent-color:var(--primary);cursor:pointer}}
+.cog-r .cs-val{{min-width:0}}
+.cog-sl{{position:relative;display:flex;align-items:center}}
+.cog-track{{position:absolute;inset:0 8px;pointer-events:none}}
+.cog-track .cs-peak-mark{{top:50%;height:20px;margin-top:-10px}}
+.cog-duo{{display:flex;gap:28px}}
+.cog .cog-duo label{{display:flex;flex-direction:row;align-items:center;gap:6px;white-space:nowrap}}
+.cog .cog-b .cog-duo input{{width:50px;padding-right:2px}}
+.cog .cs-peak{{font-size:.74rem;min-height:0}}
+.cog .cs-peak:empty,.cog .cs-error:empty,.cog #cs-zones:empty{{display:none}}
+.cog .cs-peak.cog-key::before{{content:"";display:inline-block;width:3px;height:12px;margin-right:7px;border-radius:2px;vertical-align:-2px;background:var(--orange)}}
+.cog .cs-night-note,.cog .cs-degraded{{margin:0}}
+.cog .cs-error{{margin:0 14px 6px;min-height:0}}
+#cs-zones{{display:flex;flex-direction:column;gap:5px}}
+.cog.cog-locked .cog-lk{{opacity:.55}}
+.cog.cog-locked .cog-lk input:disabled,.cog.cog-locked .cog-lk select:disabled{{opacity:1}}
+.cog .modal-btns{{margin:0;padding:3px 10px 10px;bottom:0}}
+.cog .modal-btns .btn{{padding:6px 14px;font-size:.78rem}}
+.cog-ask{{font-size:.82rem;line-height:1.45;color:#c3c7da}}
+@media(max-width:480px){{
+.cog-h{{gap:4px;padding-left:9px}}.cog-h .btn{{font-size:.65rem;padding:4px 5px}}.cog-gi{{display:none}}
+.cog-ptz{{font-size:.62rem;max-width:16ch}}
+.cog-b{{padding:7px 9px}}
+.cog-r{{grid-template-columns:96px minmax(0,1fr) 2em;gap:7px}}.cog-r.two{{grid-template-columns:96px minmax(0,1fr)}}
+.cog-r.wide{{grid-template-columns:auto minmax(0,1fr);gap:6px}}
+.cog .cog-b .wide select{{font-size:.69rem;padding:4px 14px 4px 6px;appearance:none;background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='6' fill='none' stroke='%23e4e6f0' stroke-width='1.5'%3E%3Cpath d='M1 1l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 5px center}}
+.cog .cs-peak{{font-size:.7rem}}
+}}
 /* 3.8.3 (C27): the restore list; long names wrap */
 .cs-modal label.rs-row{{display:flex;flex-direction:row;align-items:flex-start;gap:8px;font-size:.84rem;color:var(--text);padding:6px 0;border-top:1px solid var(--border)}}
 .modal .rs-row input[type=checkbox]{{width:auto;flex:0 0 auto;margin:2px 0 0;padding:0;accent-color:var(--primary)}}
@@ -407,9 +448,13 @@ header h1{{cursor:pointer}}
 @media (max-width:700px){{#zone-panel{{left:8px;right:8px;top:auto;bottom:60px;width:auto;max-height:45dvh}}}}
 /* 5.0.0-rc8 (C48): the AI window and the follow-boxes */
 .ai-head{{font-size:.8rem;font-weight:600;border-top:1px solid var(--border);padding-top:8px}}
-#ai-objects{{display:flex;flex-direction:column;gap:6px}}
-.cs-modal label.ai-obj{{align-items:flex-start}}
-.ai-obj small{{display:block;color:var(--text-dim);font-size:.74rem}}
+.ai-table{{display:grid;grid-template-columns:minmax(0,1fr) 56px 48px;align-items:center;gap:2px 4px;font-size:.84rem}}
+.ai-table b{{font-size:.8rem;font-weight:600}}.ai-table b+b{{text-align:center}}
+.ai-table small{{display:block;color:var(--text-dim);font-size:.74rem}}
+.cs-modal .ai-table label.ai-tick{{display:grid;place-items:center;min-height:36px;cursor:pointer;margin:0}}
+.ai-tick input:disabled{{opacity:.35;cursor:not-allowed}}
+.cs-modal .ai-table label.ai-conf{{grid-column:1 / span 3;display:flex;flex-direction:row;align-items:center;gap:8px;font-size:.76rem;color:var(--text-dim);margin:0 0 8px}}
+.ai-conf input{{flex:1;min-width:0;accent-color:var(--primary)}}.ai-conf output{{width:34px;text-align:right;color:var(--text)}}
 .ai-ask{{border:1px solid var(--primary);border-radius:8px;padding:10px;font-size:.84rem}}
 .ai-ask-btns{{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}}
 .ai-cam{{display:flex;justify-content:space-between;gap:10px;font-size:.78rem;padding:3px 0}}
@@ -419,7 +464,7 @@ header h1{{cursor:pointer}}
 #ai-svg .ai-person{{stroke:#ffd34d}}#ai-svg .ai-animal{{stroke:#4cd964}}#ai-svg .ai-vehicle{{stroke:#4f8ef7}}
 #ai-svg .ai-still{{stroke-dasharray:4 4;opacity:.6}}
 #ai-svg text{{fill:#fff;font-size:13px;paint-order:stroke;stroke:#000;stroke-width:3px}}
-#ai-over-bar{{padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--orange);color:var(--orange);font-size:.82rem}}
+#ai-over-bar,#ai-miss-bar{{padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--orange);color:var(--orange);font-size:.82rem}}
 .nc-modal-inner{{width:min(460px,94vw)}}
 .nc-subtitle{{font-size:.82rem;color:var(--text-dim);margin-top:-4px}}
 .nc-reasons{{display:flex;flex-wrap:wrap;gap:7px}}
@@ -496,6 +541,12 @@ header h1{{cursor:pointer}}
 
 <div id="ai-over-bar" role="status" style="display:none">The processor is overloaded. The AI checks fewer
   frames until that ends, and it can miss things. Cameras and recordings go on.</div>
+
+<!-- 5.0.0-rc9 (C48): never downloaded again without a yes -->
+<div id="ai-miss-bar" role="alert" style="display:none">
+  <span id="ai-miss-text"></span>
+  <button class="btn btn-primary btn-sm" id="ai-miss-btn" onclick="aiAgain()">Download again</button>
+</div>
 
 <div id="status-bar">
   <button class="btn btn-sm status-back" id="status-back" onclick="switchView('cameras')" style="display:none">&#x2190; Back to Cameras</button>
@@ -614,58 +665,87 @@ header h1{{cursor:pointer}}
   </div>
 </div>
 
-<!-- 2.6.6: per-camera settings, opened from the cog on each card -->
+<!-- 2.6.6: per-camera settings, opened from the cog on each card; 5.0.0-rc9 (C49): framed sections -->
 <div class="modal-backdrop" id="cam-settings-modal" onclick="if(event.target.id==='cam-settings-modal')closeCamSettings()">
-  <div class="modal cs-modal">
-    <h3 id="cs-title">Settings</h3>
-    <div class="cs-global" id="cs-global" style="display:none">Global recording settings are on in the
-      Configuration tab, so they apply to every camera. Turn them off there to set each camera here.</div>
-    <div class="cs-section">Motion</div>
-    <div class="cs-degraded" id="cs-degraded" style="display:none">Detection is reduced on this camera:
-      its live stream is not reaching the motion detector, so it is judged from still pictures, about one
-      a second. Small or quick movements can be missed.</div>
-    <label class="cs-full">Motion engine<select id="cs-engine" onchange="csEngineShow(); csEngineGlobalSave()">
-      <option value="classic">Classic: how much of each zone changed</option>
-      <option value="objects">Objects: moving objects, by size</option>
-    </select></label>
-    <div class="cs-help" id="cs-engine-help"></div>
-    <div class="cs-label"><span>Sensitivity</span><span class="cs-val" id="cs-level-val">63</span></div>
-    <div class="cs-slider">
-      <input type="range" id="cs-level" min="1" max="100" step="1" oninput="csLevelShow()">
-      <div class="cs-peak-mark" id="cs-peak-mark" style="display:none" title="Biggest recent movement"></div>
-    </div>
-    <div class="cs-ends"><span>Less sensitive</span><span>More sensitive</span></div>
-    <div class="cs-peak" id="cs-peak"></div>
-    <div class="cs-mode" id="cs-mode"></div>
-    <div class="cs-night-note" id="cs-night-note" style="display:none"></div>
-    <div class="cs-section">Zones</div>
-    <div id="cs-zones"></div>
-    <div class="cs-peak" id="cs-zone-peaks"></div>
-    <label class="cs-check" id="cs-zones-only-row" style="display:none"><input type="checkbox" id="cs-zones-only" onchange="csZonesOnly()"> Detection in zones only</label>
-    <button class="btn btn-ghost btn-sm" onclick="csEditZones()">Edit zones</button>
-    <div class="cs-help">A zone belongs to one view of the camera. If the camera turns (PTZ), its zones no longer match the picture.</div>
-    <div class="cs-section">Recording</div>
-    <div class="cs-grid">
-      <label>Cooldown (s)<input type="number" id="cs-cooldown" min="1" max="300"></label>
-      <label>Tail (s)<input type="number" id="cs-tail" min="0" max="30"></label>
-      <label>File length<select id="cs-clip"></select></label>
-    </div>
-    <label class="cs-full">Recording folder<input type="text" id="cs-path" spellcheck="false"></label>
-    <div class="cs-help">Under /media. For a Samba or NFS share, add it in Home Assistant
-      (Settings, System, Storage, Add network storage, usage Media); it appears as
-      /media/&lt;name&gt;. To copy recordings to a server by SFTP, FTPS or FTP, use Remote Storage.</div>
-    <button class="btn btn-ghost btn-sm" onclick="openUpload(_csCamId)">&#x21E7; Remote Storage</button>
-    <div class="cs-section">Feed lost alert</div>
-    <label class="cs-full">Notify when this camera sends no video for<select id="cs-feed" onchange="csFeedSave()"></select></label>
-    <div class="cs-help">A Home Assistant notification, and another when the video is back. The light in
-      the upper right of the picture shows the feed now: green steady, yellow gaps or reconnects in the
-      last 10 minutes, red no video, grey not watched (pre-warm off, or not an RTSP camera).
-      <span id="cs-feed-notify"></span></div>
+  <div class="modal cs-modal cog" id="cs-cog">
+    <div class="cog-top"><h3 id="cs-title">Settings</h3>
+      <span class="cog-lock" id="cs-global" style="display:none"><svg width="12" height="13" viewBox="0 0 12 13"
+        fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1" y="5.5" width="10"
+        height="6.7" rx="1.3" fill="currentColor"/><path d="M3.3 5.5V3.7a2.7 2.7 0 015.4 0v1.8"/></svg>Global settings are on</span></div>
+    <section class="cog-sec">
+      <div class="cog-h"><h4>Motion</h4><button class="cog-i" type="button" id="cs-i-m" aria-expanded="false" aria-controls="cs-h-m" aria-label="About motion" onclick="csInfo('m')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.6v.4" stroke-linecap="round"/></svg></button><span class="cs-mode" id="cs-mode"></span></div>
+      <div class="cog-b">
+        <div class="cog-help" id="cs-h-m" style="display:none"><span id="cs-engine-help"></span> At night (infrared)
+          the sensitivity is raised by <span id="cs-boost">15</span>. When detection is reduced, the camera is judged
+          from still pictures, about one a second, and small or quick movements can be missed.</div>
+        <div class="cs-degraded" id="cs-degraded" style="display:none">Detection is reduced: the live stream is not reaching the motion detector.</div>
+        <div class="cs-night-note" id="cs-night-note" style="display:none"></div>
+        <div class="cog-r two"><label for="cs-engine">Motion engine</label>
+          <select id="cs-engine" onchange="csEngineShow(); csEngineGlobalSave()">
+            <option value="classic">Classic</option><option value="objects">Objects</option></select></div>
+        <div class="cog-r cog-lk" id="cs-level-row"><label for="cs-level" id="cs-level-name">Sensitivity</label>
+          <div class="cog-sl">
+            <input type="range" id="cs-level" min="1" max="100" step="1" oninput="csLevelShow()">
+            <div class="cog-track"><div class="cs-peak-mark" id="cs-peak-mark" style="display:none"></div></div>
+          </div><span class="cs-val" id="cs-level-val">63</span></div>
+        <div class="cs-peak" id="cs-peak"></div>
+      </div>
+    </section>
+    <section class="cog-sec">
+      <div class="cog-h"><h4>Zones</h4><button class="cog-i" type="button" id="cs-i-z" aria-expanded="false" aria-controls="cs-h-z" aria-label="About zones" onclick="csInfo('z')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.6v.4" stroke-linecap="round"/></svg></button><span class="cog-ptz">NOT FOR USE WITH PTZ CAMERAS</span>
+        <button class="btn btn-ghost btn-sm" id="cs-zones-edit" onclick="csEditZones()">Edit zones</button></div>
+      <div class="cog-b">
+        <div class="cog-help" id="cs-h-z" style="display:none">A zone watches one part of the picture with its own
+          sensitivity. At 0 the zone is off. With "Detection in zones only", nothing outside the zones records.</div>
+        <div id="cs-zones"></div>
+        <div class="cs-peak" id="cs-zone-peaks"></div>
+        <label class="cs-check cog-lk" id="cs-zones-only-row" style="display:none"><input type="checkbox" id="cs-zones-only" onchange="csZonesOnly()"> Detection in zones only</label>
+      </div>
+    </section>
+    <section class="cog-sec">
+      <div class="cog-h"><h4>Recording</h4><button class="cog-i" type="button" id="cs-i-r" aria-expanded="false" aria-controls="cs-h-r" aria-label="About recording" onclick="csInfo('r')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.6v.4" stroke-linecap="round"/></svg></button><span class="cog-gap"></span>
+        <button class="btn btn-ghost btn-sm" onclick="openGlobalSettings()"><span class="cog-gi">&#x2699;&#xFE0E; </span>Global Settings</button>
+        <button class="btn btn-ghost btn-sm" onclick="openUpload(_csCamId)"><span class="cog-gi">&#x2699;&#xFE0E; </span>Remote Storage</button></div>
+      <div class="cog-b">
+        <div class="cog-help" id="cs-h-r" style="display:none">Cooldown: seconds to wait after a recording before a new
+          one. Tail: seconds kept after the movement ends. The local storage path is under /media. For a Samba or NFS
+          share, add it in Home Assistant (Settings, System, Storage, Add network storage, usage Media); it appears as
+          /media/&lt;name&gt;. To copy recordings to a server by SFTP, FTPS or FTP, use Remote Storage. Global Settings
+          opens the Configuration tab, where one set of recording settings can be used for every camera.</div>
+        <div class="cog-duo cog-lk"><label>Cooldown <input type="number" id="cs-cooldown" min="1" max="300"> s</label>
+          <label>Tail <input type="number" id="cs-tail" min="0" max="30"> s</label></div>
+        <div class="cog-r two wide cog-lk"><label for="cs-clip">File length</label><select id="cs-clip"></select></div>
+        <div class="cog-r two wide cog-lk"><label for="cs-path">Local Storage Path</label><input type="text" id="cs-path" spellcheck="false"></div>
+      </div>
+    </section>
+    <section class="cog-sec">
+      <div class="cog-h"><h4>Feed lost alert</h4><button class="cog-i" type="button" id="cs-i-f" aria-expanded="false" aria-controls="cs-h-f" aria-label="About the feed lost alert" onclick="csInfo('f')"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.6v.4" stroke-linecap="round"/></svg></button></div>
+      <div class="cog-b">
+        <div class="cog-help" id="cs-h-f" style="display:none">A Home Assistant notification when this camera sends no
+          video for this long, and another when the video is back. A time chosen here counts until the one in the
+          Configuration tab is changed. The light in the upper right of the picture shows the feed now: green steady,
+          yellow gaps or reconnects in the last 10 minutes, red no video, grey not watched (pre-warm off, or not an
+          RTSP camera). <span id="cs-feed-notify"></span></div>
+        <div class="cog-r two wide"><label for="cs-feed">No video for</label><select id="cs-feed" onchange="csFeedSave()"></select></div>
+      </div>
+    </section>
     <div class="cs-error" id="cs-error"></div>
     <div class="modal-btns">
-      <button class="btn btn-ghost btn-sm" id="cs-reset" onclick="resetCamSettings()" style="margin-right:auto">Defaults</button>
+      <button class="btn btn-ghost btn-sm" id="cs-reset" onclick="csResetAsk(true)" style="margin-right:auto">Defaults</button>
       <button class="btn btn-ghost btn-sm" onclick="closeCamSettings()">Cancel</button>
       <button class="btn btn-primary btn-sm" id="cs-save" onclick="saveCamSettings()">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- 5.0.0-rc9 (C49): Defaults asks first -->
+<div class="modal-backdrop" id="cs-ask-modal" onclick="if(event.target.id==='cs-ask-modal')csResetAsk(false)">
+  <div class="modal" role="alertdialog" aria-labelledby="cs-ask-title" aria-describedby="cs-ask-text">
+    <h3 id="cs-ask-title">Are you sure?</h3>
+    <div class="cog-ask" id="cs-ask-text"></div>
+    <div class="modal-btns">
+      <button class="btn btn-ghost btn-sm" id="cs-ask-no" onclick="csResetAsk(false)">Cancel</button>
+      <button class="btn btn-primary btn-sm" onclick="resetCamSettings()">Reset to defaults</button>
     </div>
   </div>
 </div>
@@ -716,8 +796,9 @@ header h1{{cursor:pointer}}
   <div class="modal cs-modal">
     <h3>AI</h3>
     <label class="cs-check"><input type="checkbox" id="ai-on" onchange="aiSwitch()"> Turn the AI on</label>
-    <div class="cs-help">Motion wakes the AI. It checks the live video, follows what moves, and decides
-      whether to record and what to call the recording. Off: motion detection records everything, as before.</div>
+    <div class="cs-help">Motion starts the AI on that camera. It checks the live video, follows what moves, and
+      decides whether to record and what to call the recording. While nothing moves anywhere, it also looks at
+      every camera about once a second. Off: motion detection records everything, as before.</div>
     <div id="ai-ask" class="ai-ask" role="alertdialog" aria-labelledby="ai-ask-text" style="display:none">
       <div id="ai-ask-text"></div>
       <div class="ai-ask-btns">
@@ -728,12 +809,20 @@ header h1{{cursor:pointer}}
     <div class="cs-help" id="ai-status" role="status"></div>
     <label>Model<select id="ai-model" onchange="aiModel()"></select></label>
     <div class="cs-help" id="ai-model-note"></div>
-    <div class="ai-head">Record these</div>
-    <div id="ai-objects"></div>
+    <div class="ai-head">Objects</div>
+    <div id="ai-objects" class="ai-table"></div>
+    <div class="cs-help">Confidence: how sure the AI must be at least once before it counts. Lower finds more
+      and makes more mistakes.<br>Alert: a Home Assistant notification when the AI recognizes one, once per
+      event, on every camera with motion detection. Only recorded types can alert.</div>
+    <label class="cs-check"><input type="checkbox" id="ai-push" onchange="aiSet({alert_push: this.checked})"> Also send alerts to phones</label>
+    <div class="cs-help">Every phone and tablet with the Home Assistant app.</div>
     <div class="ai-head">Options</div>
     <label class="cs-check"><input type="checkbox" id="ai-raw" onchange="aiSet({save_raw: this.checked})"> Save raw detections</label>
-    <div class="cs-help">Motion in which the AI found nothing you chose is kept too, in a folder named
-      Raw detections inside the camera's folder. Off: it is not kept.</div>
+    <div class="cs-help">What started the AI, but turned out to be nothing you chose, is kept too, in a folder
+      named Raw detections inside the camera's folder. Off: it is not kept.</div>
+    <label class="cs-check"><input type="checkbox" id="ai-small" onchange="aiSet({small_motion: this.checked})"> Small-movement check</label>
+    <div class="cs-help">Also starts the AI for something small that keeps moving, such as a person far away,
+      which is too small for motion detection. Uses each camera's sensitivity and zones.</div>
     <label class="cs-check"><input type="checkbox" id="ai-boxes" onchange="aiSet({boxes: this.checked})"> Show follow-boxes</label>
     <div class="cs-help">Boxes around what the AI follows, in Enhanced View.</div>
     <div id="ai-cams"></div>

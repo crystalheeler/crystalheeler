@@ -19,7 +19,7 @@ configuration:
     fields:
       feed_alert_after:
         name: Alert After
-        description: "Sends a Home Assistant notification when a camera has no video for this long. Each camera's cog menu can override it. Needs Pre-warm Live Streams."
+        description: "Sends a Home Assistant notification when a camera has no video for this long. Each camera's cog menu can override it; a change here replaces those times, but not Off. Needs Pre-warm Live Streams."
       feed_alert_push:
         name: Push Notifications
         description: "Also sends the alert to every phone and tablet with the Home Assistant app."
@@ -67,7 +67,7 @@ configuration:
         description: "1 is least sensitive, 100 is most."
       motion_clip_length:
         name: Global Recording Length
-        description: "Starts a new file this often while motion continues."
+        description: "A longer event goes on in the same file up to twice this length, then starts a new one."
       motion_cooldown_secs:
         name: Global Motion Cooldown (seconds)
         description: "Recording stops after this long without motion."

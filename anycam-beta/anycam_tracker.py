@@ -7,7 +7,7 @@ of the picture, times are seconds on any steady clock.
 """
 import itertools
 
-NEW_SCORE = 0.40          # a find this sure can begin a track
+NEW_SCORE = 0.40          # a find this sure can begin a track, unless its kind has its own number
 KEEP_SCORE = 0.20         # a fainter one can only continue a track that is there
 CONFIRM_HITS = 3          # a track counts after this many finds ...
 CONFIRM_SLOW = 2          # ... or this many, when there are fewer than 3 looks a second ...
@@ -52,8 +52,9 @@ def iou(a: list, b: list) -> float:
 class Track:
     """One object. `moved_at` is when it was last seen to move; None: it never has."""
 
-    def __init__(self, number: int, t: float, kind: str, score: float, box: list):
+    def __init__(self, number: int, t: float, kind: str, score: float, box: list, start: float = NEW_SCORE):
         self.id, self.first, self.seen, self.box = number, t, t, box
+        self.start = start                    # how sure a find of this kind must be to begin a track
         self.score, self.hits, self.sure = score, 1, int(score >= SURE)
         self.best = score
         self.votes = {kind: score}
@@ -102,7 +103,7 @@ class Track:
             if kind != self.kind and over < 0.4:
                 return None
             return over - 0.2 * away / large - 0.2 * (kind != self.kind)
-        if (self.hits == 1 and kind == self.kind and min(score, self.score) >= NEW_SCORE
+        if (self.hits == 1 and kind == self.kind and min(score, self.score) >= self.start
                 and away <= FAST * (t - self.seen) and large <= FAST_RATIO * small):
             return -1.0 - away
         return None
@@ -131,9 +132,10 @@ class Track:
 
 
 class Tracker:
-    """The objects of one camera."""
+    """The objects of one camera. start: how sure a find of each kind must be to begin a track."""
 
-    def __init__(self):
+    def __init__(self, start: dict | None = None):
+        self.start = start or {}
         self.tracks: list[Track] = []
         self.ended: list[Track] = []          # those that ended at the last update
         self._numbers = itertools.count(1)
@@ -161,10 +163,10 @@ class Tracker:
             out.append(self.tracks[n])
         for m, (kind, score, box) in enumerate(finds):
             # a second box on an object that is followed already is not another object
-            if m in used_f or score < NEW_SCORE or any(iou(k.box, box) > 0.5 for k in out):
+            if m in used_f or score < self.start.get(kind, NEW_SCORE) or any(iou(k.box, box) > 0.5 for k in out):
                 continue
             if len(self.tracks) < MAX_TRACKS:
-                track = Track(next(self._numbers), t, kind, score, box)
+                track = Track(next(self._numbers), t, kind, score, box, self.start.get(kind, NEW_SCORE))
                 self.tracks.append(track)
                 out.append(track)
         for k in out:

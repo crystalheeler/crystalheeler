@@ -267,8 +267,16 @@ async function cancelScan() {
 
 
 /* ── Open HA addon log page ─────────────────────────────────────────────────── */
-async function openHALog() {
-  // Navigate the top-level HA window (not this ingress iframe) to the addon log page.
+async function openHALog() { await _openAppPage('logs'); }
+
+// 5.0.0-rc9 (C49): the cog menu's way to the Configuration tab
+async function openGlobalSettings() {
+  closeCamSettings();
+  await _openAppPage('config');
+}
+
+async function _openAppPage(tab) {
+  // Navigate the top-level HA window (not this ingress iframe) to one of the add-on's pages.
   // 3.0.1 (B26): the add-on's ID differs between a copy in /addons and a copy
   // from an add-on store, so ask the add-on for it.
   let slug = 'local_camera_discovery';
@@ -276,7 +284,7 @@ async function openHALog() {
     const r = await (await fetch(BASE + '/api/self')).json();
     if (r && r.slug) slug = r.slug;
   } catch (e) {}
-  const path = '/config/app/' + encodeURIComponent(slug) + '/logs';
+  const path = '/config/app/' + encodeURIComponent(slug) + '/' + tab;
   // 3.8.2 (B66): navigate inside the HA frontend, as its own menus do
   // (frontend src/common/navigate.ts: pushState on the main window, with the
   // page it came from for the back button, then a location-changed event),
@@ -937,18 +945,35 @@ function _kfStart(g) {
 /* ── Camera settings: the cog menu (2.6.6) ───────────────────────────────
  * One camera's motion and recording settings. The sensitivity slider runs
  * from 1 (left, least sensitive) to 100 (right, most sensitive) and shows
- * its value as it moves. Under it, a live reading: the lowest setting that
- * would have recorded the biggest movement of the last minute or two, also
- * marked on the slider. Read-only while the Configuration tab's global
- * recording settings are on. */
+ * its value as it moves. A mark on it and on each zone's slider is a live
+ * reading: the lowest setting that would have recorded the biggest movement
+ * of the last minute or two. Read-only while the Configuration tab's global
+ * recording settings are on.
+ * 5.0.0-rc9 (C49): framed sections, their explanations behind an (i) button.
+ * With zones the slider is the part outside them, and it is hidden while the
+ * camera detects in zones only. */
+const CS_TAB = ' (See App Settings Config Tab)';   // a value that comes from there
+const CS_INFO = ['m', 'z', 'r', 'f'];
+
+function csInfo(key) {
+  for (const k of CS_INFO) {
+    if (key !== null && k !== key) continue;
+    const box = document.getElementById('cs-h-' + k), btn = document.getElementById('cs-i-' + k);
+    const show = key !== null && box.style.display === 'none';
+    box.style.display = show ? '' : 'none';
+    btn.setAttribute('aria-expanded', String(show));
+  }
+}
+
 let _csCamId = null;
 let _csTimer = null;
 
 async function openCamSettings(camId) {
   const cam = cameras.find(c => c.id === camId);
   _csCamId = camId;
-  document.getElementById('cs-title').textContent = 'Settings — ' + (cam ? displayName(cam) : camId);
+  document.getElementById('cs-title').textContent = 'Settings: ' + (cam ? displayName(cam) : camId);
   document.getElementById('cs-error').textContent = '';
+  csInfo(null);
   document.getElementById('cam-settings-modal').classList.add('open');
   await _csLoad(true);
   _csFeedLoad(camId);                 // 4.7.0 (C40)
@@ -961,6 +986,7 @@ function closeCamSettings() {
   _csTimer = null;
   _csCamId = null;
   document.getElementById('cam-settings-modal').classList.remove('open');
+  document.getElementById('cs-ask-modal').classList.remove('open');
 }
 
 // fill: true sets every field; false refreshes only the live reading, so
@@ -979,8 +1005,10 @@ async function _csLoad(fill) {
 
 function _csFill(d) {
   const st = d.settings;
+  const off = !!d.global;
   const sel = document.getElementById('cs-clip');
-  sel.innerHTML = d.clip_choices.map(c => '<option value="' + esc(c) + '">' + esc(c) + '</option>').join('');
+  sel.innerHTML = d.clip_choices.map(c => '<option value="' + esc(c) + '">'
+    + esc(c + (off && c === st.clip ? CS_TAB : '')) + '</option>').join('');
   document.getElementById('cs-level').value    = st.level;
   document.getElementById('cs-cooldown').value = st.cooldown;
   document.getElementById('cs-tail').value     = st.tail;
@@ -989,11 +1017,11 @@ function _csFill(d) {
   const engSel = document.getElementById('cs-engine');                      // 4.0.0 (C32)
   if (engSel) { engSel.value = st.engine || 'classic'; csEngineShow(); }
   csLevelShow();
-  const off = !!d.global;
   _csGlobal = off;
   ['cs-level', 'cs-cooldown', 'cs-tail', 'cs-clip', 'cs-path', 'cs-save', 'cs-reset']
     .forEach(id => { document.getElementById(id).disabled = off; });
   document.getElementById('cs-global').style.display = off ? '' : 'none';
+  document.getElementById('cs-cog').classList.toggle('cog-locked', off);
   _csZonesFill(d, off);
 }
 
@@ -1060,40 +1088,54 @@ function csLevelShow() {
   document.getElementById('cs-level-val').textContent = document.getElementById('cs-level').value;
 }
 
+// Puts a slider's mark at a level (lo to 100), or hides it.
+function _csMark(mark, level, lo, title) {
+  const show = level !== null && level !== undefined && level <= 100;
+  mark.style.display = show ? '' : 'none';
+  mark.title = show ? title : '';
+  if (show) mark.style.left = ((level - lo) / (100 - lo) * 100) + '%';
+  return show;
+}
+
 function _csPeak(d) {
   const txt  = document.getElementById('cs-peak');
+  const zp   = document.getElementById('cs-zone-peaks');
   const mark = document.getElementById('cs-peak-mark');
   const mode = document.getElementById('cs-mode');
   // 2.6.7: night boost. The slider keeps what the user set; at night the
   // camera works at that setting plus the boost.
-  mode.textContent = !d.armed ? '' : d.night
-    ? 'Night mode (IR): sensitivity +' + d.night_boost
-    : 'Day mode: sensitivity as set';
+  mode.textContent = !d.armed ? '' : d.night ? 'Night mode (IR): +' + d.night_boost : 'Day mode';
   mode.classList.toggle('cs-night', !!d.night);
+  if (d.night_boost) document.getElementById('cs-boost').textContent = d.night_boost;
   const note = document.getElementById('cs-night-note');
   note.textContent = d.night_note || '';
   note.style.display = d.night_note ? '' : 'none';
   // 4.0.0 (C32, answer 14): judged from still pictures
   const dg = document.getElementById('cs-degraded');
   if (dg) dg.style.display = d.detector === 'snapshots' ? '' : 'none';
-  mark.style.display = 'none';
-  // 3.4.0 (answer 14): each zone's largest change, and outside the zones
-  const zp = document.getElementById('cs-zone-peaks');
-  zp.textContent = (d.armed && d.zone_peaks && d.zone_peaks.length)
-    ? d.zone_peaks.map(p => (p.name === null ? 'Outside the zones' : p.name) + ': peak '
-                            + p.peak.toFixed(1) + '% (records at ' + p.need.toFixed(1) + '%)').join(' · ')
-    : '';
-  if (!d.armed) {
-    txt.textContent = 'Arm this camera (Record button) to see how strongly movement registers.';
-  } else if (d.peak_level === null || d.peak_level === undefined) {
-    txt.textContent = 'No movement seen yet. Walk past the camera to test.';
-  } else if (d.peak_level > 100) {
-    txt.textContent = 'Recent movement was too small to record, even at 100.';
-  } else {
-    txt.textContent = 'Biggest recent movement: records at ' + d.peak_level + ' or higher.';
-    mark.style.left = ((d.peak_level - 1) / 99 * 100) + '%';
-    mark.style.display = '';
-  }
+  // 3.4.0 (answer 14): with zones, each zone's largest change and the one outside them
+  const zoned = _csHasZones();
+  const peaks = d.armed ? (zoned ? d.zone_peaks || [] : [{name: null, level: d.peak_level}]) : [];
+  const why = p => (p.name === null ? (zoned ? 'Outside zones: ' : '') : p.name + ': ')
+    + 'biggest recent movement, records at ' + p.level + ' or higher';
+  let shown = 0, seen = 0;
+  const put = (el, p, lo) => {
+    if (p && p.level !== null && p.level !== undefined) seen++;
+    if (_csMark(el, p ? p.level : null, lo, p ? why(p) : '')) shown++;
+  };
+  const outside = zoned && _csZones.zones_only ? null : peaks.find(p => p.name === null);
+  put(mark, outside, 1);
+  document.querySelectorAll('[data-cszmark]').forEach(el => {
+    const z = _csZones && _csZones.zones[+el.dataset.cszmark];
+    put(el, z && peaks.find(p => p.name === z.name), 0);
+  });
+  const line = zoned ? zp : txt;
+  (zoned ? txt : zp).textContent = '';
+  line.classList.toggle('cog-key', shown > 0);
+  line.textContent = !d.armed ? 'Arm this camera (Record button) to see how strongly movement registers.'
+    : shown ? 'Biggest recent movement: records at this mark or higher'
+    : seen ? 'Recent movement was too small to record, even at 100.'
+    : 'No movement seen yet. Walk past the camera to test.';
 }
 
 async function saveCamSettings() {
@@ -1130,18 +1172,34 @@ function _csZonesFill(d, off) {
                                                 closed: !!z.closed})),
               zones_only: !!d.zones_only, changed: false};
   const box = document.getElementById('cs-zones');
-  box.innerHTML = _csZones.zones.length ? _csZones.zones.map((z, i) =>
-      '<div class="cs-zone"><span class="cs-zone-name">' + esc(z.name) + (z.closed ? '' : ' (open)') + '</span>'
+  box.innerHTML = _csZones.zones.length ? _csZones.zones.map((z, i) => {
+    const name = esc(z.name) + (z.closed ? '' : ' (open)');
+    return '<div class="cog-r cog-lk"><span title="' + name + '">' + name + '</span><div class="cog-sl">'
       + '<input type="range" min="0" max="100" value="' + z.level + '"' + (off ? ' disabled' : '')
-      + ' oninput="csZoneLevel(' + i + ',this.value)">'
-      + '<span class="cs-val" data-cszlev="' + i + '">' + (z.level ? z.level : 'Off') + '</span></div>').join('')
-    : '<div class="cs-help">No zones. A zone watches one part of the picture with its own sensitivity.</div>';
+      + ' aria-label="' + name + '" oninput="csZoneLevel(' + i + ',this.value)">'
+      + '<div class="cog-track"><div class="cs-peak-mark" data-cszmark="' + i + '" style="display:none"></div></div></div>'
+      + '<span class="cs-val" data-cszlev="' + i + '">' + (z.level ? z.level : 'Off') + '</span></div>';
+  }).join('') : '<div class="cs-help">No zones</div>';
+  document.getElementById('cs-zones-edit').textContent = _csZones.zones.length ? 'Edit zones' : 'Add zones';
   // Requirement 12: the switch shows once the camera has a zone
-  document.getElementById('cs-zones-only-row').style.display =
-    _csZones.zones.some(z => z.closed) ? '' : 'none';
+  document.getElementById('cs-zones-only-row').style.display = _csHasZones() ? '' : 'none';
   const only = document.getElementById('cs-zones-only');
   only.checked = _csZones.zones_only;
   only.disabled = off;
+  _csLevelRow();
+}
+
+// A camera is judged by zones once one of them is closed (anycam_zones.has_zones).
+function _csHasZones() {
+  return !!_csZones && _csZones.zones.some(z => z.closed);
+}
+
+// 5.0.0-rc9 (C49): the camera's own sensitivity counts outside the zones; with
+// detection in zones only there is nothing left for it to set.
+function _csLevelRow() {
+  const zoned = _csHasZones();
+  document.getElementById('cs-level-name').textContent = zoned ? 'Outside zones' : 'Sensitivity';
+  document.getElementById('cs-level-row').style.display = zoned && _csZones.zones_only ? 'none' : '';
 }
 
 function csZoneLevel(i, v) {
@@ -1156,6 +1214,7 @@ function csZonesOnly() {
   if (!_csZones) return;
   _csZones.zones_only = document.getElementById('cs-zones-only').checked;
   _csZones.changed = true;
+  _csLevelRow();
 }
 
 async function _csZonesSave(camId) {
@@ -1509,17 +1568,38 @@ async function testUpload() {
   if (!t.ok) err.textContent = 'Test failed: ' + (t.error || 'no answer');
 }
 
+// 5.0.0-rc9 (C49): Defaults asks first; it also sets the feed lost alert back.
+function csResetAsk(show) {
+  const box = document.getElementById('cs-ask-modal');
+  if (show && _csCamId) {
+    const cam = cameras.find(c => c.id === _csCamId);
+    document.getElementById('cs-ask-text').textContent = (cam ? displayName(cam) : _csCamId)
+      + ": the motion engine, sensitivity, recording settings and feed lost alert go back to their defaults. "
+      + 'The zones stay as they are.';
+    box.classList.add('open');
+    document.getElementById('cs-ask-no').focus();
+  } else {
+    box.classList.remove('open');
+  }
+}
+
 async function resetCamSettings() {
+  csResetAsk(false);
   const camId = _csCamId;
   if (!camId) return;
+  const err = document.getElementById('cs-error');
+  const url = BASE + '/api/cameras/' + encodeURIComponent(camId);
   try {
-    const r = await fetch(BASE + '/api/cameras/' + encodeURIComponent(camId) + '/motion/settings',
-                          {method: 'DELETE'});
+    const r = await fetch(url + '/motion/settings', {method: 'DELETE'});
     const d = await r.json();
-    if (!r.ok) { document.getElementById('cs-error').textContent = d.error || 'Could not reset'; return; }
-    _csFill(d);
-    _csPeak(d);
-  } catch (e) {}
+    if (!r.ok) { err.textContent = d.error || 'Could not reset'; return; }
+    if (camId === _csCamId) { _csFill(d); _csPeak(d); }
+    const f = await fetch(url + '/feed', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify({alert: 'global'})});
+    if (!f.ok) { err.textContent = 'Could not reset the feed lost alert'; return; }
+    await _csFeedLoad(camId);
+  } catch (e) { err.textContent = 'Could not reset: ' + e; return; }
+  showToast('Settings are back to their defaults');
 }
 
 /* ── go2rtc live view (2.6.3, Tier 2) ──────────────────────────────────────
@@ -3243,6 +3323,7 @@ async function closeFocus() {
 document.addEventListener('keydown', e => {
   if (zoneKey(e)) return;   // 3.4.0: the zone window uses Esc, Enter and Backspace
   if (e.key === 'Escape' && _focusCamId) closeFocus();
+  else if (e.key === 'Escape' && document.getElementById('cs-ask-modal').classList.contains('open')) csResetAsk(false);
   else if (e.key === 'Escape' && _csCamId) closeCamSettings();
   else if (e.key === 'Escape' && document.getElementById('upload-modal').classList.contains('open')) closeUpload();
   else if (e.key === 'Escape' && _aiOpen()) closeAi();
@@ -3909,6 +3990,7 @@ function _aiStatus(d) {
     return 'Downloading… ' + pct + '%';
   }
   if (!d.enabled) return '';
+  if (d.missing) return "The AI's files are missing. Motion detection records everything until they are downloaded again.";
   if (d.problem === 'starting') return 'The AI is starting.';
   if (d.problem) return 'The AI is not running (' + d.problem + '). Motion detection records everything until it is back.';
   let text = 'The AI is on.';
@@ -3924,6 +4006,12 @@ function _aiRender() {
   if (!by('ai-btn')) return;
   by('ai-btn').classList.toggle('active', !!d.enabled);
   by('ai-over-bar').style.display = d.overloaded ? 'block' : 'none';
+  by('ai-miss-bar').style.display = d.missing ? 'block' : 'none';
+  if (d.missing) {
+    by('ai-miss-text').textContent = "The AI's files are missing, so the AI is not running. Motion detection records "
+      + 'everything until they are back. The download is about ' + d.missing_mb + ' MB.'
+      + (d.download.state === 'error' ? ' The last try failed: ' + d.download.error : '');
+  }
   if (!_aiOpen()) return;
   const loading = d.download.state === 'downloading';
   const model = loading ? d.download.model : (_aiAsk && _aiAsk.model) || d.model;
@@ -3946,18 +4034,34 @@ function _aiRender() {
   by('ai-error').textContent = d.download.state === 'error' ? 'The download failed: ' + d.download.error : by('ai-error').textContent;
   const box = by('ai-objects');
   if (!box.children.length) {
-    box.innerHTML = AI_OBJECTS.map(([id, name, what]) => '<label class="cs-check ai-obj"><input type="checkbox" id="ai-obj-'
-      + id + '" onchange="aiObjects(this)"><span>' + esc(name) + (what ? '<small>' + esc(what) + '</small>' : '')
-      + '</span></label>').join('');
+    const tick = (id, kind, name, does) => '<label class="ai-tick"><input type="checkbox" id="' + id + kind
+      + '" onchange="' + does + '" aria-label="' + (id === 'ai-obj-' ? 'Record: ' : 'Alert: ') + esc(name) + '"></label>';
+    box.innerHTML = '<b></b><b>Record</b><b>Alert</b>' + AI_OBJECTS.map(([id, name, what]) => '<span>' + esc(name)
+      + (what ? '<small>' + esc(what) + '</small>' : '') + '</span>'
+      + tick('ai-obj-', id, name, 'aiObjects(this)') + tick('ai-alert-', id, name, 'aiAlerts()')
+      + '<label class="ai-conf">Confidence<input type="range" min="20" max="90" step="1" id="ai-conf-' + id
+      + '" aria-label="Confidence: ' + esc(name) + '" oninput="aiConf(this, false)" onchange="aiConf(this, true)">'
+      + '<output id="ai-pct-' + id + '"></output></label>').join('');
   }
-  for (const [id] of AI_OBJECTS) by('ai-obj-' + id).checked = d.objects.includes(id);
+  for (const [id] of AI_OBJECTS) {
+    const on = d.objects.includes(id), slider = by('ai-conf-' + id);
+    by('ai-obj-' + id).checked = on;
+    by('ai-alert-' + id).checked = on && d.alerts.includes(id);
+    by('ai-alert-' + id).disabled = !on;
+    if (_aiSliding !== slider.id) {              // not while it is dragged
+      slider.value = d.confidence[id];
+      by('ai-pct-' + id).textContent = d.confidence[id] + '%';
+    }
+  }
+  by('ai-push').checked = d.alert_push;
   by('ai-raw').checked = d.save_raw;
+  by('ai-small').checked = d.small_motion;
   by('ai-boxes').checked = d.boxes;
   by('ai-cams').innerHTML = !d.enabled ? '' : '<div class="ai-head">Cameras</div>' + (d.cameras.length
     ? d.cameras.map(c => {
         const cam = cameras.find(x => x.id === c.id);
-        const what = c.mode === 'file' ? 'Only a 4K stream: checked after recording'
-          : c.awake ? 'Awake, ' + c.fps.toFixed(1) + ' frames a second' : 'Waiting for motion';
+        const what = c.mode === 'file' ? 'Only a 4K stream: recordings are checked afterward'
+          : c.awake ? 'Following movement, ' + c.fps.toFixed(1) + ' frames a second' : 'Nothing moves';
         return '<div class="ai-cam"><span>' + esc(cam ? displayName(cam) : c.id) + '</span><span>' + esc(what) + '</span></div>';
       }).join('')
     : '<div class="cs-help">No camera has motion detection on. The AI checks the cameras that have it on.</div>');
@@ -3990,15 +4094,64 @@ function aiAnswer(yes) {
   else _aiRender();                    // the switch and the model go back to what they were
 }
 
+function aiAgain() { aiSet({enabled: true, model: _ai.model, download: true}); }
+
 function aiObjects(box) {
   const objects = AI_OBJECTS.map(o => o[0]).filter(id => document.getElementById('ai-obj-' + id).checked);
   if (!objects.length) {
     box.checked = true;
-    document.getElementById('ai-error').textContent = 'Choose at least one. To record without the AI, turn it off.';
+    document.getElementById('ai-error').textContent = 'Choose at least one to record. To record without the AI, turn it off.';
     return;
   }
   aiSet({objects});
 }
+
+// 5.0.0-rc9 (C50): a type whose Record is off keeps its Alert choice for later
+function aiAlerts() {
+  aiSet({alerts: AI_OBJECTS.map(o => o[0]).filter(id => _ai.objects.includes(id)
+    ? document.getElementById('ai-alert-' + id).checked : _ai.alerts.includes(id))});
+}
+
+let _aiSliding = null;
+function aiConf(slider, done) {
+  const id = slider.id.slice('ai-conf-'.length), pct = Math.round(Number(slider.value));
+  document.getElementById('ai-pct-' + id).textContent = pct + '%';
+  _aiSliding = done ? null : slider.id;
+  if (done) { _ai.confidence[id] = pct; aiSet({confidence: {[id]: pct}}); }
+}
+
+/* 5.0.0-rc9 (C50): what an alert links to. Home Assistant's address says /app/<id>/camera/<camera>
+ * (the button) or /app/<id>/notifications (a tap on the phone); the word is taken off again. */
+function _alertLink() {
+  let top;
+  try {
+    top = window.top;
+    if (!top || top === window || top.location.origin !== window.location.origin) return;
+    const m = top.location.pathname.match(/^(\/app\/[^\/]+)\/(notifications|camera\/([^\/]+))$/);
+    if (!m) return;
+    top.history.replaceState(top.history.state, '', m[1]);
+    if (!m[3]) {
+      const main = top.document.querySelector('home-assistant')?.shadowRoot?.querySelector('home-assistant-main');
+      main?.dispatchEvent(new CustomEvent('hass-show-notifications', {bubbles: true, composed: true}));
+      return;
+    }
+    _openLinked(decodeURIComponent(m[3]), 0);
+  } catch (e) { /* another origin, or no Home Assistant around the page */ }
+}
+
+function _openLinked(camId, tries) {              // the camera list may still be loading
+  if (cameras.some(c => c.id === camId)) openFocus(camId);
+  else if (tries < 20) setTimeout(() => _openLinked(camId, tries + 1), 500);
+}
+
+function _alertLinkMoved() { setTimeout(_alertLink, 0); }
+try {
+  if (window.top !== window) {
+    window.top.addEventListener('location-changed', _alertLinkMoved);
+    window.addEventListener('pagehide', () => window.top.removeEventListener('location-changed', _alertLinkMoved));
+  }
+} catch (e) { /* another origin */ }
+_alertLink();
 
 /* The follow-boxes: from the newest frame the AI checked, so they can trail
  * something fast. Dashed: it does not move. Off costs nothing. */
