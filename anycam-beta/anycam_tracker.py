@@ -2,14 +2,10 @@
 
 Used by anycam_ai.py. A find is one box in one
 frame; a track is one person, animal or vehicle over time. No AnyCam imports and
-no I/O, so the tests feed it boxes directly. Scene keeps the last pictures and says
-whether one changed in a place (CrystalHeeler, 2026-12-30): a box that wobbles
-around something still is not movement. Boxes are [x1, y1, x2, y2] in shares
+no I/O, so the tests feed it boxes directly. Boxes are [x1, y1, x2, y2] in shares
 of the picture, times are seconds on any steady clock.
 """
 import itertools
-
-from PIL import Image, ImageChops, ImageStat
 
 NEW_SCORE = 0.40          # a find this sure can begin a track, unless its kind has its own number
 KEEP_SCORE = 0.20         # a fainter one can only continue a track that is there
@@ -32,13 +28,6 @@ SPEED_SMOOTH = 0.5
 GREW = 1.35               # its size changed this much: it comes closer or goes away
 MAX_TRACKS = 30
 
-SCENE = (320, 160)        # the pictures compared, in grey
-SCENE_S = 10.0            # with those of the last so many seconds ...
-SCENE_GAP_S = 0.9         # ... about one a second of them, and the one before
-SCENE_DELTA = 14          # of 255: a cell this much brighter or darker has changed ...
-SCENE_SHARE = 0.15        # ... and an object moved when this share of its box has ...
-SCENE_MIN = 3             # ... and at least so many cells
-
 
 def _size(b: list) -> float:
     return max(1e-6, (b[2] - b[0]) * (b[3] - b[1])) ** 0.5
@@ -60,46 +49,6 @@ def iou(a: list, b: list) -> float:
     return w * h / (_size(a) ** 2 + _size(b) ** 2 - w * h)
 
 
-class Scene:
-    """The last pictures of one camera, or some of a file: did the picture change where an object is?"""
-
-    def __init__(self, keep: float = SCENE_S):
-        self.pics: list[tuple] = []           # (time, picture, its middle brightness), the newest last
-        self.last: tuple | None = None        # the one before the newest, when it is not in pics
-        self.keep = keep
-
-    def add(self, t: float, grey: Image.Image) -> None:
-        small = grey.resize(SCENE, Image.Resampling.BOX)
-        # keep the newest and, before it, about one a second
-        if len(self.pics) >= 2 and self.pics[-1][0] - self.pics[-2][0] < SCENE_GAP_S:
-            before = self.pics.pop()
-            self.last = before
-        else:
-            self.last = None
-        self.pics.append((t, small, ImageStat.Stat(small).median[0]))
-        self.pics = [p for p in self.pics if t - p[0] <= self.keep]
-
-    def changed(self, box: list, at: int = -1) -> bool:
-        """Is this place different in the picture `at` than in another one of about the same time?"""
-        if not self.pics:
-            return False
-        now = self.pics[at]
-        others = [p for p in self.pics if p is not now and abs(p[0] - now[0]) <= SCENE_S]
-        if at == -1 and self.last is not None:
-            others.append(self.last)
-        return any(_differs(now, p, box) for p in others)
-
-
-def _differs(new: tuple, old: tuple, box: list) -> bool:
-    w, h = SCENE
-    x, y = min(w - 1, max(0, int(box[0] * w))), min(h - 1, max(0, int(box[1] * h)))
-    place = (x, y, max(x + 1, min(w, round(box[2] * w))), max(y + 1, min(h, round(box[3] * h))))
-    # the whole picture may have become brighter or darker
-    marks = ImageChops.subtract(new[1].crop(place), old[1].crop(place), 1, 128 + old[2] - new[2]).histogram()
-    count = sum(marks[:128 - SCENE_DELTA]) + sum(marks[128 + SCENE_DELTA + 1:])
-    return count >= max(SCENE_MIN, SCENE_SHARE * sum(marks))
-
-
 class Track:
     """One object. `moved_at` is when it was last seen to move; None: it never has."""
 
@@ -116,7 +65,6 @@ class Track:
         self.pointed = False                  # it is where the movement was that woke the AI
         self.spot: tuple | None = None        # where it was when it last moved
         self.moved_at: float | None = None
-        self.log: list[list] = []             # what the player draws: [time, score, box, it counted]
         self.leapt = False                    # its last find was too far away to be sure it is the same
 
     @property
@@ -160,8 +108,7 @@ class Track:
             return -1.0 - away
         return None
 
-    def found(self, t: float, kind: str, score: float, box: list, scene: Scene | None = None) -> None:
-        """One more find of it. scene: it only moved if the picture changed there."""
+    def found(self, t: float, kind: str, score: float, box: list) -> None:
         fit = self.fits(t, kind, score, box)
         self.leapt = fit is not None and fit <= -1.0
         dt = max(t - self.seen, 0.02)
@@ -178,13 +125,10 @@ class Track:
         here = self.place()
         if self.spot is None:
             self.spot = _mid(self.recent[0])
-        far = max(MOVED_MIN, MOVED * _size(box))
-        if _far(here, self.spot) < far:
-            here = _mid(box)
-            if self.moved_at is not None or _far(here, _mid(self.begin)) < far:
-                return
-        if scene is None or scene.changed(box):
+        if _far(here, self.spot) >= max(MOVED_MIN, MOVED * _size(box)):
             self.spot, self.moved_at = here, t
+        elif self.moved_at is None and _far(_mid(box), _mid(self.begin)) >= max(MOVED_MIN, MOVED * _size(box)):
+            self.spot, self.moved_at = _mid(box), t
 
 
 class Tracker:
@@ -201,11 +145,8 @@ class Tracker:
         """How far apart the looks are: with fewer looks, objects are waited for longer."""
         self.gap = gap
 
-    def update(self, t: float, finds: list[list], scene: Scene | None = None) -> list[Track]:
-        """Take one frame's finds, [kind, score, x1, y1, x2, y2]; the tracks found in it.
-
-        scene: the pictures, this frame's the newest. Without it every move of a box counts.
-        """
+    def update(self, t: float, finds: list[list]) -> list[Track]:
+        """Take one frame's finds, [kind, score, x1, y1, x2, y2]; the tracks found in it."""
         self.ended = [k for k in self.tracks if t - k.seen > (
             max(LOST_S, 5 * self.gap) if k.counts else max(LOST_NEW_S, 3.5 * self.gap))]
         self.tracks = [k for k in self.tracks if k not in self.ended]
@@ -218,7 +159,7 @@ class Tracker:
                 continue
             used_t.add(n)
             used_f.add(m)
-            self.tracks[n].found(t, *finds[m], scene)
+            self.tracks[n].found(t, *finds[m])
             out.append(self.tracks[n])
         for m, (kind, score, box) in enumerate(finds):
             # a second box on an object that is followed already is not another object

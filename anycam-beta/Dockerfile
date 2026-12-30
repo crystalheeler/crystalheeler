@@ -177,7 +177,7 @@ COPY anycam_page.py anycam_probe.py anycam_scan.py /
 COPY anycam_snap.py anycam_storage.py anycam_mjpeg.py anycam_zones.py /
 COPY anycam_upload.py anycam_gate.py anycam_backup.py anycam_objects.py /
 COPY anycam_net.py anycam_disk.py anycam_ha.py anycam_feed.py /
-COPY anycam_ai.py anycam_ai_alerts.py anycam_ai_setup.py anycam_ai_worker.py anycam_tracker.py anycam_boxes.py /
+COPY anycam_ai.py anycam_ai_alerts.py anycam_ai_setup.py anycam_ai_worker.py anycam_tracker.py /
 # 5.0.0 (C48): the licences of what the AI downloads
 COPY www/ai-LICENSES.txt /www/
 # 4.4.0 (D10, D11): the Home Assistant integration AnyCam copies into custom_components

@@ -53,7 +53,7 @@ from anycam_motion import (
     _MOTION, _motion_keeper, _motion_load, _motion_on_frame,
     _motion_reset_prev, _motion_uses_snapshots, api_motion_all, api_motion_copy,
     api_motion_restore, api_motion_settings, api_motion_status, api_motion_toggle,
-    api_motion_zones, motion_card_removed, recording_now, set_armed,
+    api_motion_zones, motion_card_removed, set_armed,
 )
 # 3.0.0-rc1.2 (E1): go2rtc.
 import anycam_go2rtc
@@ -112,7 +112,7 @@ from anycam_mjpeg import _mjpeg_source, handle_mjpeg_ws
 import anycam_storage
 from anycam_storage import (
     api_storage_delete, api_storage_download, api_storage_list, api_storage_move,
-    api_storage_rename, api_storage_boxes, api_storage_find,
+    api_storage_rename,
 )
 # C37: the storage warning, and Overwrite or Stop at the full limit.
 import anycam_disk
@@ -293,7 +293,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "5.0.0-rc10"  # must match config.yaml
+CURRENT_VERSION = "5.0.0-rc9"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -1946,8 +1946,6 @@ def make_app() -> web.Application:
     app.router.add_post(  "/api/storage/move",                    api_storage_move)
     app.router.add_delete("/api/storage/file",                    api_storage_delete)
     app.router.add_get(   "/api/storage/download",                api_storage_download)
-    app.router.add_get(   "/api/storage/boxes",                   api_storage_boxes)
-    app.router.add_get(   "/api/storage/find",                    api_storage_find)
     app.router.add_get(   "/api/arp_hosts",                        api_arp_hosts)
     app.router.add_post(  "/api/pscan/start",                     api_pscan_start)
     app.router.add_get(   "/api/pscan/status",                    api_pscan_status)

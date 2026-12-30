@@ -31,7 +31,6 @@ import aiohttp
 
 from anycam_host import H
 import anycam_backup
-import anycam_boxes
 import anycam_motion
 import anycam_upload
 from anycam_zones import RAW_FOLDER, REC_LABEL_TAIL
@@ -48,7 +47,6 @@ MARGIN = 5.0        # points: a warning clears this far below its limit, and
                     # Overwrite deletes down to the full limit less this
 FRESH_S = 120.0     # a file changed this recently can still be open
 FIRST_CHECK_S = 20.0
-SWEEP_EVERY = 10    # every so many checks: box files without their recording
 REC_NAME = re.compile(rf"[-_]\d{{8}}[-_]\d{{6}}([-_]part\d+)?({REC_LABEL_TAIL})?\.(mp4|mkv)$", re.IGNORECASE)
 
 _STATE: dict = {}             # disk (st_dev) → {"warned", "stopped", "overwrote"}
@@ -118,8 +116,9 @@ def _groups(roots: list[Path]) -> dict:
     return out
 
 
-def _camera_folders(roots: list[Path]) -> list[Path]:
-    """The folders with recordings, and the raw detections in them. Blocking."""
+def _candidates(roots: list[Path], now: float) -> list[tuple[float, int, Path]]:
+    """The recordings Overwrite may delete, oldest first. Blocking."""
+    queued = {str(q.get("file", "")) for q in list(anycam_upload._QUEUE)}
     out = []
     for root in roots:
         try:
@@ -127,33 +126,21 @@ def _camera_folders(roots: list[Path]) -> list[Path]:
                        if d.is_dir() and d.name != anycam_backup.COPY_FOLDER]
         except OSError:
             continue
-        out += folders + [d / RAW_FOLDER for d in folders if (d / RAW_FOLDER).is_dir()]     # 5.0.0-rc8 (C48)
-    return out
-
-
-def _sweep_boxes(roots: list[Path]) -> None:
-    """5.0.0-rc10 (C51): box files whose recording was deleted outside AnyCam. Blocking."""
-    anycam_boxes.sweep(_camera_folders(roots))
-
-
-def _candidates(roots: list[Path], now: float) -> list[tuple[float, int, Path]]:
-    """The recordings Overwrite may delete, oldest first. Blocking."""
-    queued = {str(q.get("file", "")) for q in list(anycam_upload._QUEUE)}
-    out = []
-    for folder in _camera_folders(roots):
-        try:
-            entries = list(folder.iterdir())
-        except OSError:
-            continue
-        for f in entries:
-            if not REC_NAME.search(f.name) or str(f) in queued:
-                continue
+        folders += [d / RAW_FOLDER for d in folders if (d / RAW_FOLDER).is_dir()]     # 5.0.0-rc8 (C48)
+        for folder in folders:
             try:
-                st = f.stat()
+                entries = list(folder.iterdir())
             except OSError:
                 continue
-            if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= FRESH_S:
-                out.append((st.st_mtime, st.st_size, f))
+            for f in entries:
+                if not REC_NAME.search(f.name) or str(f) in queued:
+                    continue
+                try:
+                    st = f.stat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= FRESH_S:
+                    out.append((st.st_mtime, st.st_size, f))
     out.sort()
     return out
 
@@ -173,7 +160,6 @@ def _overwrite(roots: list[Path], probe: Path, target: float) -> tuple[int, int,
         except OSError as ex:
             log.warning(f"Storage: could not delete {f}: {ex}")
             continue
-        anycam_boxes.remove(f)
         deleted, freed = deleted + 1, freed + size
         first, last = first or mtime, mtime
     return deleted, freed, first, last
@@ -296,13 +282,9 @@ def disk_status() -> dict:
 async def disk_loop() -> None:
     """Check the disks every minute, for the life of the add-on."""
     await asyncio.sleep(FIRST_CHECK_S)
-    checks = 0
     while True:
         try:
             await disk_check()
-            if checks % SWEEP_EVERY == 0:
-                await asyncio.to_thread(_sweep_boxes, recording_roots())
-            checks += 1
         except (OSError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as ex:
             log.warning(f"Storage: check failed: {ex}")
         await asyncio.sleep(CHECK_S)

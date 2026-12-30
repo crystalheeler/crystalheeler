@@ -726,19 +726,14 @@ function _renderStorageView() {
       row.addEventListener('drop',     e => storDrop(e, f.folder));
       fileFrag.appendChild(row);
     });
-    const sorted = _sortRows(rows);
-    const videos = sorted.filter(f => plIsVideo(f.name)).map(f => _storCurrent + '/' + f.name);
-    sorted.forEach(f => {
+    _sortRows(rows).forEach(f => {
       const path = _storCurrent + '/' + f.name;
       const dt   = f.mtime ? new Date(f.mtime * 1000).toLocaleString() : '';
       const sz   = f.size_mb ? f.size_mb + ' MB' : '';
       const row  = document.createElement('div');
       row.className = 'stor-row';
       row.draggable = true;
-      row.innerHTML = '<div class="stor-row-name">' + (plIsVideo(f.name)
-          ? '<button class="stor-play" title="Play" aria-label="Play ' + esc(f.name) + '">'
-            + '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3v14l12-7z"/></svg></button>'
-          : '<span>🎬</span>')
+      row.innerHTML = '<div class="stor-row-name"><span>🎬</span>'
         + '<span class="stor-row-name-text editable">' + esc(f.name) + '</span>'
         + (f.zone ? '<span class="stor-zone" title="Zones, the first started it: ' + esc(f.zone) + '">'
                     + esc(f.zone) + '</span>' : '')   // 3.4.0 (answer 15)
@@ -751,8 +746,6 @@ function _renderStorageView() {
         + encodeURIComponent(path) + '" download title="Download" style="font-size:.9rem;text-decoration:none">⬇</a>'
         + '&nbsp;<span class="stor-del" title="Delete" style="cursor:pointer;font-size:.9rem;color:#c00">🗑</span>'
         + '</div>';
-      const play = row.querySelector('.stor-play');        // 5.0.0-rc10 (C51)
-      if (play) play.addEventListener('click', () => playerOpen(path, videos));
       // Single-click on name → download; double-click → rename
       const fileNameEl = row.querySelector('.stor-row-name-text');
       let _fileClickTimer = null;
@@ -4128,23 +4121,21 @@ function aiConf(slider, done) {
 }
 
 /* 5.0.0-rc9 (C50): what an alert links to. Home Assistant's address says /app/<id>/camera/<camera>
- * (the button), since 5.0.0-rc10 /app/<id>/recording/<name> (the other button), or /app/<id>/notifications (a tap on the phone); the word is taken off again. */
+ * (the button) or /app/<id>/notifications (a tap on the phone); the word is taken off again. */
 function _alertLink() {
   let top;
   try {
     top = window.top;
     if (!top || top === window || top.location.origin !== window.location.origin) return;
-    const m = top.location.pathname.match(/^(\/app\/[^\/]+)\/(notifications|(camera|recording)\/([^\/]+))$/);
+    const m = top.location.pathname.match(/^(\/app\/[^\/]+)\/(notifications|camera\/([^\/]+))$/);
     if (!m) return;
     top.history.replaceState(top.history.state, '', m[1]);
-    if (!m[4]) {
+    if (!m[3]) {
       const main = top.document.querySelector('home-assistant')?.shadowRoot?.querySelector('home-assistant-main');
       main?.dispatchEvent(new CustomEvent('hass-show-notifications', {bubbles: true, composed: true}));
       return;
     }
-    const what = decodeURIComponent(m[4]);
-    if (m[3] === 'recording') openRecording(what);
-    else { playerClose(); _openLinked(what, 0); }
+    _openLinked(decodeURIComponent(m[3]), 0);
   } catch (e) { /* another origin, or no Home Assistant around the page */ }
 }
 
@@ -4213,201 +4204,6 @@ window.addEventListener('resize', () => { if (_ze || _zoneShow) _zoneLayout(); }
 // Another stream of the camera can have another shape: the outlines follow the
 // video's own size. The event does not bubble, so it is caught on the way down.
 document.addEventListener('resize', () => { if (_ze || _zoneShow) _zoneLayout(); }, true);
-
-/* ── The player (5.0.0-rc10, C51) ────────────────────────────────────────────
- * Plays a recording and draws what the AI saw over it, from the small file
- * beside the video. The video is never changed. The AI checks a few frames a
- * second, so a box moves evenly between two checks and can trail something fast.
- * Orange: recognized and moving, this names the recording. Dashed: it stood still. */
-const PL_JOIN_S = 3, PL_HOLD_S = 0.6, PL_FIND_MS = 3000;
-let _pl = null;          // {list, at, path, objs, wait}
-let _plBoxes = true;
-
-const _plEl = id => document.getElementById('pl-' + id);
-const _plTime = s => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-const plIsVideo = name => /\.(mp4|mkv)$/i.test(name);
-
-// where one object is at time t: [score, x1, y1, x2, y2, counted], or null
-function plAt(finds, t) {
-  let i = -1;
-  while (i + 1 < finds.length && finds[i + 1][0] <= t) i++;
-  if (i < 0) return null;
-  const a = finds[i], b = finds[i + 1];
-  if (b && b[0] - a[0] <= PL_JOIN_S) {
-    const r = (t - a[0]) / Math.max(b[0] - a[0], 0.001);
-    return [a[1], ...[2, 3, 4, 5].map(n => a[n] + (b[n] - a[n]) * r), a[6]];
-  }
-  return t - a[0] <= PL_HOLD_S ? a.slice(1) : null;
-}
-
-// the parts of the recording in which something counted: [[from, to], ...]
-function plMarks(objs) {
-  const at = objs.flatMap(o => o.finds.filter(f => f[6]).map(f => f[0])).sort((a, b) => a - b);
-  const out = [];
-  at.forEach(t => {
-    if (out.length && t - out[out.length - 1][1] <= PL_JOIN_S) out[out.length - 1][1] = t;
-    else out.push([t, t]);
-  });
-  return out;
-}
-
-function plSvg(objs, t, w, h) {
-  return objs.map(o => {
-    const f = plAt(o.finds, t);
-    if (!f) return '';
-    const name = AI_KIND_NAME[o.kind] || o.kind;
-    const text = name[0].toUpperCase() + name.slice(1) + ' ' + Math.round(f[0] * 100) + '%' + (f[5] ? '' : ', still');
-    const x = f[1] * w, y = f[2] * h, bw = (f[3] - f[1]) * w, bh = (f[4] - f[2]) * h, tw = text.length * 7.4 + 10;
-    const tx = Math.max(0, Math.min(w - tw, x - 1)), ty = y < 20 ? y + bh + 1 : y - 20;
-    const n = v => v.toFixed(1);
-    return '<g class="' + (f[5] ? '' : 'pl-still') + '"><rect class="pl-b" x="' + n(x) + '" y="' + n(y) + '" width="' + n(bw)
-         + '" height="' + n(bh) + '"/><rect class="pl-l" x="' + n(tx) + '" y="' + n(ty) + '" width="' + n(tw)
-         + '" height="19"/><text x="' + n(tx + 5) + '" y="' + n(ty + 14) + '">' + esc(text) + '</text></g>';
-  }).join('');
-}
-
-function _plDraw() {
-  if (!_pl) return;
-  const v = _plEl('video'), svg = _plEl('svg'), len = v.duration || 0;
-  const t = v.currentTime || 0;
-  if (!_pl.drag) _plEl('seek').value = len ? t / len * 1000 : 0;
-  _plEl('time').textContent = _plTime(t) + ' / ' + _plTime(len);
-  const r = v.getBoundingClientRect();
-  svg.setAttribute('viewBox', '0 0 ' + (r.width || 1) + ' ' + (r.height || 1));
-  svg.innerHTML = _plBoxes && _pl.objs && !_pl.bad ? plSvg(_pl.objs, t, r.width, r.height) : '';
-}
-function _plLoop() {
-  if (!_pl) return;
-  _plDraw();
-  requestAnimationFrame(_plLoop);
-}
-
-function _plState() {
-  if (!_pl) return;
-  const v = _plEl('video'), marks = _plEl('marks'), len = v.duration || 0;
-  _plEl('pp').classList.toggle('pl-on', !v.paused);
-  _plEl('pp').setAttribute('aria-label', v.paused ? 'Play' : 'Pause');
-  _plEl('boxes').disabled = !(_pl.objs && !_pl.bad);
-  _plEl('boxes').setAttribute('aria-checked', String(!!(_plBoxes && _pl.objs && !_pl.bad)));
-  marks.innerHTML = _pl.objs && len ? plMarks(_pl.objs).map(m => '<i style="left:' + Math.min(100, m[0] / len * 100).toFixed(2)
-    + '%;width:' + Math.max(0.6, (Math.min(m[1], len) - m[0]) / len * 100).toFixed(2) + '%"></i>').join('') : '';
-  _plEl('prev').disabled = _pl.at <= 0;
-  _plEl('next').disabled = _pl.at < 0 || _pl.at >= _pl.list.length - 1;
-}
-
-function _plNote(text) {
-  _plEl('note').textContent = text || '';
-  _plEl('note').style.display = text ? '' : 'none';
-}
-function _plBig(text, download) {
-  _plEl('big').style.display = text ? '' : 'none';
-  _plEl('big-text').textContent = text || '';
-  _plEl('dl').style.display = download ? '' : 'none';
-}
-
-function _plShow() {
-  const wasOpen = _plEl('overlay').style.display !== 'none';
-  _plEl('overlay').style.display = 'flex';
-  if (!wasOpen) { cardLivePauseAll(true); requestAnimationFrame(_plLoop); }
-}
-
-// list: the paths of the files around it, for Previous and Next
-async function playerOpen(path, list) {
-  const pl = _pl = {list: list || [], at: (list || []).indexOf(path), path, objs: null, bad: false, drag: false};
-  _plShow();
-  const v = _plEl('video'), q = 'path=' + encodeURIComponent(path);
-  _plEl('name').textContent = _plEl('name').title = path.split('/').pop();
-  _plEl('dl').href = BASE + '/api/storage/download?' + q;
-  _plBig('');
-  _plNote('');
-  _plState();
-  v.src = BASE + '/api/storage/download?' + q;
-  const go = v.play();
-  if (go) go.catch(() => {});             // the browser wants a tap first: the Play button is there
-  let objs = null;
-  try {
-    const r = await fetch(BASE + '/api/storage/boxes?' + q);
-    if (r.ok) objs = (await r.json()).objects;
-  } catch (e) { /* plays without */ }
-  if (_pl !== pl) return;
-  pl.objs = objs;
-  _plNote(!objs ? 'No boxes were saved for this recording.'
-    : plMarks(objs).length ? '' : 'The AI recognized nothing that moved here.');
-  _plState();
-}
-
-function playerClose() {
-  if (!_pl) return;
-  _pl = null;
-  const v = _plEl('video');
-  v.pause();
-  v.removeAttribute('src');
-  v.load();
-  _plEl('overlay').style.display = 'none';
-  _plEl('svg').innerHTML = '';
-  if (!_focusCamId) cardLivePauseAll(false);
-}
-
-async function _plFailed() {
-  const pl = _pl;
-  if (!pl || !pl.path || pl.bad) return;
-  pl.bad = true;
-  let there = true;
-  try {
-    there = (await fetch(BASE + '/api/storage/download?path=' + encodeURIComponent(pl.path), {headers: {Range: 'bytes=0-0'}})).ok;
-  } catch (e) { /* no answer: say what the browser said */ }
-  if (_pl !== pl) return;
-  _plNote('');
-  _plBig(there ? "This browser can't play this recording's video format."
-               : 'This recording is not there any more, or it just got its final name. Refresh the list.', there);
-  _plState();
-}
-
-function plStep(d) {
-  const path = _pl && _pl.list[_pl.at + d];
-  if (_pl && _pl.at >= 0 && path) playerOpen(path, _pl.list);
-}
-function plToggle() {
-  const v = _plEl('video');
-  if (!v.paused) v.pause();
-  else { const go = v.play(); if (go) go.catch(() => {}); }
-}
-function plSeek(el, done) {
-  const v = _plEl('video');
-  _pl.drag = !done;
-  if (v.duration) v.currentTime = el.value / 1000 * v.duration;
-}
-function plBoxes() { _plBoxes = !_plBoxes; _plState(); }
-
-// an alert's Watch recording: it opens once the recording has ended
-async function openRecording(name) {
-  const pl = _pl = {list: [], at: -1, path: null, objs: null, bad: true, drag: false};
-  _plShow();
-  _plEl('name').textContent = _plEl('name').title = name;
-  _plNote('');
-  _plBig('Looking for the recording…');
-  _plState();
-  while (_pl === pl) {
-    let d = null;
-    try { d = await (await fetch(BASE + '/api/storage/find?rec=' + encodeURIComponent(name))).json(); } catch (e) { /* again */ }
-    if (_pl !== pl) return;
-    if (d && d.state === 'ready') { playerOpen(d.path); return; }
-    if (d && d.state !== 'recording') {
-      _plBig('This recording is not on this device any more. It was deleted, renamed or uploaded.');
-      return;
-    }
-    _plBig(d ? 'AnyCam is still recording this. It opens here when it has ended.' : 'AnyCam does not answer. Trying again…');
-    await new Promise(r => setTimeout(r, PL_FIND_MS));
-  }
-}
-
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && _pl) playerClose(); });
-function plMeta(v) {                     // the video element's own events, from the page
-  if (!_pl) return;
-  if (!v.videoWidth) { _plFailed(); return; }      // it would play the sound only
-  _plEl('box').style.setProperty('--ar', (v.videoWidth / v.videoHeight).toFixed(4));
-  _plState();
-}
 
 /* ── Storage browser ─────────────────────────────────────────────────────── */
 let _storageData    = null;

@@ -309,44 +309,6 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
 .stor-row-acts{{display:flex;gap:4px;justify-content:flex-end;opacity:0}}
 .stor-row:hover .stor-row-acts{{opacity:1}}
 .stor-row-folder{{font-weight:500}}
-/* ── 5.0.0-rc10 (C51): the Play button and the player ── */
-.stor-play{{flex:none;width:36px;height:36px;border-radius:50%;border:0;background:#2f62d8;color:#fff;display:grid;place-items:center;cursor:pointer}}
-.stor-play svg{{width:14px;fill:currentColor}}
-.stor-play:hover{{background:#1f4fc0}}
-#pl-overlay{{position:fixed;inset:0;z-index:9400;background:rgba(5,6,9,.92);display:flex;align-items:center;justify-content:center;padding:14px}}
-#pl-box{{--ar:1.7778;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;width:100%;
-  max-width:max(280px,min(1280px,calc((100vh - 170px)*var(--ar))));max-width:max(280px,min(1280px,calc((100dvh - 170px)*var(--ar))))}}
-#pl-top{{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 14px}}
-#pl-name{{flex:1;min-width:0;font-size:.86rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
-.pl-ic{{flex:none;width:44px;height:44px;background:none;border:0;border-radius:8px;color:var(--text);display:grid;place-items:center;cursor:pointer}}
-.pl-ic:hover:not(:disabled){{background:var(--surface2)}}
-.pl-ic:disabled{{opacity:.35;cursor:default}}
-.pl-ic svg{{width:20px;height:20px;fill:currentColor}}
-#pl-pp .pl-pause,#pl-pp.pl-on .pl-go{{display:none}}#pl-pp.pl-on .pl-pause{{display:block}}
-#pl-vid{{position:relative;background:#000;aspect-ratio:var(--ar)}}
-#pl-video,#pl-svg{{position:absolute;inset:0;width:100%;height:100%;display:block}}
-#pl-svg{{pointer-events:none}}
-.pl-b{{fill:none;stroke:var(--orange);stroke-width:2.5}}.pl-l{{fill:var(--orange)}}
-#pl-svg text{{fill:#14151a;font-size:13px;font-weight:600}}
-.pl-still .pl-b{{stroke:#dfe2ee;stroke-width:2;stroke-dasharray:6 5}}.pl-still .pl-l{{fill:#dfe2ee}}
-#pl-note{{position:absolute;left:10px;bottom:10px;max-width:calc(100% - 20px);background:rgba(0,0,0,.8);border-radius:8px;padding:7px 11px;font-size:.82rem}}
-#pl-big{{position:absolute;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;text-align:center;font-size:.9rem}}
-#pl-track{{position:relative;height:36px;margin:0 16px;display:flex;align-items:center}}
-#pl-track::before,#pl-marks i{{content:"";position:absolute;left:0;right:0;top:15px;height:6px;border-radius:3px;background:#454a60}}
-#pl-marks i{{right:auto;background:var(--orange)}}
-#pl-seek{{appearance:none;-webkit-appearance:none;background:none;width:100%;height:36px;margin:0;position:relative;cursor:pointer}}
-#pl-seek::-webkit-slider-thumb{{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:#fff}}
-#pl-seek::-moz-range-thumb{{width:18px;height:18px;border-radius:50%;background:#fff;border:0}}
-#pl-ctl{{display:flex;align-items:center;gap:6px;padding:0 10px 4px}}
-#pl-time{{flex:1;font-size:.84rem;font-variant-numeric:tabular-nums}}
-#pl-boxes{{display:flex;align-items:center;gap:9px;background:none;border:0;color:var(--text);font-size:.86rem;min-height:44px;padding:0 6px;cursor:pointer}}
-#pl-boxes::before{{content:"";width:40px;height:22px;border-radius:11px;background:radial-gradient(circle at 11px 50%,#fff 7px,transparent 8px),#454a60}}
-#pl-boxes[aria-checked=true]::before{{background:radial-gradient(circle at 29px 50%,#fff 7px,transparent 8px),var(--primary)}}
-#pl-boxes:disabled{{opacity:.45;cursor:default}}
-/* on a phone the name, the size and the buttons: the other columns left the name no room */
-@media(max-width:600px){{.stor-row,#stor-col-headers{{grid-template-columns:minmax(0,1fr) 66px 58px}}
-  .stor-row-date,.stor-row-type,#sorth-date,#sorth-type{{display:none}}.stor-row-acts{{opacity:1}}}}
-@media(max-width:600px){{#pl-overlay{{padding:0}}#pl-box{{border-radius:0;border-width:1px 0}}}}
 .stor-empty-msg{{text-align:center;padding:60px 20px;color:#888;font-size:.9rem}}
 /* ── Logs view ── */
 /* ── header h1 cursor ── */
@@ -1001,31 +963,6 @@ header h1{{cursor:pointer}}
 </div>
 
 
-
-<!-- ── The player: a recording with the AI's boxes (5.0.0-rc10, C51) ───────── -->
-<div id="pl-overlay" style="display:none" role="dialog" aria-label="Player" onclick="if(event.target.id==='pl-overlay')playerClose()">
-  <div id="pl-box">
-    <div id="pl-top"><span id="pl-name"></span>
-      <button class="pl-ic" id="pl-prev" onclick="plStep(-1)" title="Previous recording" aria-label="Previous recording"><svg viewBox="0 0 20 20"><path d="M4 3h2v14H4zM17 3v14L7 10z"/></svg></button>
-      <button class="pl-ic" id="pl-next" onclick="plStep(1)" title="Next recording" aria-label="Next recording"><svg viewBox="0 0 20 20"><path d="M14 3h2v14h-2zM3 3v14l10-7z"/></svg></button>
-      <button class="pl-ic" onclick="playerClose()" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 20 20"><path d="M4 5.4 5.4 4 10 8.6 14.6 4 16 5.4 11.4 10 16 14.6 14.6 16 10 11.4 5.4 16 4 14.6 8.6 10z"/></svg></button>
-    </div>
-    <div id="pl-vid"><video id="pl-video" playsinline preload="metadata" onclick="plToggle()" onerror="_plFailed()" onloadedmetadata="plMeta(this)"
-        onplay="_plState()" onpause="_plState()" onended="_plState()"></video>
-      <svg id="pl-svg" xmlns="http://www.w3.org/2000/svg"></svg>
-      <div id="pl-note" role="status" style="display:none"></div>
-      <div id="pl-big" role="status" style="display:none"><span id="pl-big-text"></span>
-        <a class="btn btn-primary" id="pl-dl" download style="text-decoration:none">Download the recording</a></div>
-    </div>
-    <div id="pl-track"><span id="pl-marks"></span><input type="range" id="pl-seek" min="0" max="1000" step="1" value="0"
-      aria-label="Position in the recording" oninput="plSeek(this,false)" onchange="plSeek(this,true)"></div>
-    <div id="pl-ctl">
-      <button class="pl-ic" id="pl-pp" onclick="plToggle()" aria-label="Play"><svg class="pl-go" viewBox="0 0 20 20"><path d="M5 3v14l12-7z"/></svg><svg class="pl-pause" viewBox="0 0 20 20"><path d="M4 3h4v14H4zM12 3h4v14h-4z"/></svg></button>
-      <span id="pl-time"></span>
-      <button id="pl-boxes" role="switch" aria-checked="true" onclick="plBoxes()">Boxes</button>
-    </div>
-  </div>
-</div>
 
 <!-- ── Focus / full-screen enhanced view overlay ──────────────────────────── -->
 <div id="focus-overlay" style="display:none">

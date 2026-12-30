@@ -12,7 +12,6 @@ replaces while it runs.
 import asyncio
 import json
 import logging
-import re
 import shutil
 import stat
 from aiohttp import web
@@ -21,14 +20,12 @@ from pathlib import Path
 from anycam_host import H
 import anycam_zones          # 3.4.0 (C17): the zone that started a recording
 import anycam_backup         # 3.8.3 (C27): the settings copy folder
-import anycam_boxes          # 5.0.0-rc10 (C51): the box file beside each recording
 
 log = logging.getLogger("anycam")
 
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = (
     'MEDIA_DIR', 'disk_status',        # C37: the storage limits for the bar
-    'recording_now',                   # 5.0.0-rc10: is this one still being recorded?
 )
 
 
@@ -41,9 +38,7 @@ def _inside(path: Path) -> bool:
 def _folder_entry(cam_dir: Path) -> dict:
     """One folder of the list, its newest file first. Blocking."""
     files = []
-    entries = list(cam_dir.iterdir())
-    names = {f.name for f in entries}
-    for f in entries:
+    for f in cam_dir.iterdir():
         if f.suffix in (".mp4", ".mkv", ".jpg", ".jpeg"):
             # 5.0.0 (C45): a file can get its labels, or be deleted, during the listing
             try:
@@ -57,7 +52,6 @@ def _folder_entry(cam_dir: Path) -> dict:
                 "size_mb":  round(st.st_size / 1e6, 2),
                 "mtime":    int(st.st_mtime),
                 "path":     f.relative_to(MEDIA_DIR).as_posix(),
-                "boxes":    anycam_boxes.path_of(f).name in names,       # 5.0.0-rc10 (C51)
                 "zone":     anycam_zones.rec_zone_for(f.name),   # 3.4.0 (C17)
             })
     files.sort(key=lambda x: x["mtime"], reverse=True)
@@ -126,10 +120,7 @@ async def api_storage_rename(request: web.Request) -> web.Response:
     if new_abs.exists():
         return web.json_response({"error": "Name already exists"}, status=409)
     try:
-        was_file = old_abs.is_file()
         old_abs.rename(new_abs)
-        if was_file:
-            anycam_boxes.follow(old_abs, new_abs)
         log.info(f"Storage: renamed {old_abs} → {new_abs}")
         return web.json_response({"status": "ok"})
     except Exception as ex:
@@ -156,7 +147,6 @@ async def api_storage_move(request: web.Request) -> web.Response:
     dst_abs.parent.mkdir(parents=True, exist_ok=True)
     try:
         await asyncio.to_thread(shutil.move, str(src_abs), str(dst_abs))
-        await asyncio.to_thread(anycam_boxes.follow, src_abs, dst_abs)
         log.info(f"Storage: moved {src_abs} → {dst_abs}")
         return web.json_response({"status": "ok"})
     except Exception as ex:
@@ -180,7 +170,6 @@ async def api_storage_delete(request: web.Request) -> web.Response:
         return web.json_response({"error": "Not found"}, status=404)
     try:
         abs_path.unlink()
-        anycam_boxes.remove(abs_path)
         log.info(f"Storage: deleted {abs_path}")
         return web.json_response({"status": "ok"})
     except Exception as ex:
@@ -200,39 +189,3 @@ async def api_storage_download(request: web.Request) -> web.Response:
     if not abs_path.is_file():
         return web.Response(status=404)
     return web.FileResponse(abs_path)
-
-
-async def api_storage_boxes(request: web.Request) -> web.Response:
-    """GET /api/storage/boxes?path=folder/file.mp4: what the AI saw in it, for the player."""
-    video = MEDIA_DIR / Path(request.rel_url.query.get("path", ""))
-    if not _inside(video):
-        return web.json_response({"error": "Forbidden"}, status=403)
-    f = anycam_boxes.path_of(video)
-    try:
-        return web.json_response(text=await asyncio.to_thread(f.read_text, encoding="utf-8"))
-    except (OSError, ValueError):
-        return web.json_response({"error": "No boxes"}, status=404)
-
-
-def _find_recording(base: str) -> str | None:
-    """The file of this recording to play first: one with labels before one without. Blocking."""
-    found = []
-    for folder in MEDIA_DIR.iterdir() if MEDIA_DIR.is_dir() else ():
-        for place in (folder, folder / anycam_zones.RAW_FOLDER):
-            if place.is_dir():
-                found += [f for f in place.iterdir() if f.name.startswith(base) and f.suffix in anycam_boxes.VIDEO
-                          and anycam_zones.rec_base(f.name) == base]
-    # "-part01-person.mp4": its name goes on after the part
-    found.sort(key=lambda f: (re.search(anycam_zones.REC_LABEL_TAIL + "$", f.stem) is None, f.name))
-    return found[0].relative_to(MEDIA_DIR).as_posix() if found else None
-
-
-async def api_storage_find(request: web.Request) -> web.Response:
-    """GET /api/storage/find?rec=<name>: where an alert's recording is (5.0.0-rc10, C51)."""
-    base = request.rel_url.query.get("rec", "")
-    if anycam_zones.rec_base(base) != base:
-        return web.json_response({"error": "Invalid name"}, status=400)
-    if recording_now(base):
-        return web.json_response({"state": "recording"})
-    path = await asyncio.to_thread(_find_recording, base)
-    return web.json_response({"state": "ready", "path": path} if path else {"state": "gone"})

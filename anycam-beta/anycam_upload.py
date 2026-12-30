@@ -21,7 +21,6 @@ import time
 from aiohttp import web
 from pathlib import Path
 
-import anycam_boxes                                 # 5.0.0-rc10 (C51)
 from anycam_host import read_store, write_store      # 5.0.0-rc2
 
 log = logging.getLogger("anycam")
@@ -271,10 +270,7 @@ async def _upload_due() -> bool:
         await asyncio.to_thread(_save_queue)
         return True
     try:
-        # 5.0.0-rc10 (C51): the box file first, so a recording that has arrived is complete
-        for f in (anycam_boxes.path_of(local), local):
-            if f is local or f.exists():
-                await asyncio.wait_for(upload_one(target, f), timeout=UPLOAD_TIMEOUT_S * 20)
+        await asyncio.wait_for(upload_one(target, local), timeout=UPLOAD_TIMEOUT_S * 20)
     except Exception as ex:                    # any failure: keep the file, try again later
         item["tries"] = item.get("tries", 0) + 1
         wait = min(UPLOAD_RETRY_S[0] * 2 ** (item["tries"] - 1), UPLOAD_RETRY_S[1])
@@ -291,7 +287,6 @@ async def _upload_due() -> bool:
     if target.get("delete_local", True):
         try:
             local.unlink()
-            anycam_boxes.remove(local)
             msg += "; local copy deleted"
         except OSError as ex:
             msg += f"; local copy kept ({ex})"

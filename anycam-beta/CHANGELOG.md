@@ -1,32 +1,3 @@
-## 5.0.0-rc10
-
-Fewer wrong labels, and a player that shows what the AI saw.
-
-### Added
-
-- **A player in the Storage tab.** Every recording has a Play button, raw detections too. Previous and Next go through the list as it is sorted.
-- **The AI's boxes in the player,** with a switch to hide them. Orange: recognized and moving, this names the recording. Dashed: seen, but standing still. The bar marks when something counted.
-- **A box file beside each recording,** with the recording's name and the ending `.boxes.json`. AnyCam renames, moves, uploads and deletes it with the recording. If a recording is deleted outside AnyCam, its box file is removed later, usually within about 10 minutes. The video itself is not changed.
-- **Watch recording in alerts,** next to Open camera. While AnyCam is still recording, the player says so and opens the recording when it has ended.
-
-### Changed
-
-- **Home Assistant downloads AnyCam finished.** Before, each system built it itself, which took a Raspberry Pi 4 about 18 minutes. Now GitHub builds it once for everybody.
-- **Something counts as moving only when the picture really changed where it is,** in the last 10 seconds. The AI's box around a parked car, a sign or a stone wobbles, and that counted as movement. At least 15% of the object's box must have changed. It applies to live video, the once-a-second looks and recordings checked afterward.
-- **People and animals found by a once-a-second look must keep moving,** like everything else. Before, they counted at once.
-- **On a phone, the Storage tab shows the name, the size and the buttons.** The other columns left no room for the name.
-
-### Fixed
-
-- **The once-a-second looks use your confidence settings.** Fainter finds, for example around a parked truck, started the AI again and again.
-
-### Known issues
-
-- **Headlights, shadows or branches moving across something still** also change the picture there, so some wrong labels remain.
-- **Someone who stands completely still** is not recognized as moving.
-- **The AI checks a few frames a second,** so a box can trail behind something fast. A camera with only a 4K stream has about one check a second, and its boxes appear after the AI has checked the recording.
-- **Recordings made before this version** play without boxes. Whether a recording plays depends on the browser: many cannot play H.265.
-
 ## 5.0.0-rc9
 
 The AI looks at every camera, each object type has its own confidence, and it can send alerts.
