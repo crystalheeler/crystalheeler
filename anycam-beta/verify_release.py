@@ -623,6 +623,7 @@ R10_TOASTS = {"#toast"}                       # never wider than the screen
 R10_EXEMPT = {"#card-drop-line": "a 2 px drop line",
               "#ai-svg": "follow-boxes, laid exactly over the live picture; not clickable",
               "#focus-overlay": "full screen by design",
+              "#pl-overlay": "full screen by design; #pl-box takes its width from the screen's height",
               ".modal-backdrop": "full screen; its .modal is checked",
               "#zone-svg,#zone-still": "drawing layers that cover the picture"}
 
@@ -727,6 +728,16 @@ else:
         ok(f"Version consistent: {cv}")
     else:
         fail(f"Version mismatch: CURRENT_VERSION={cv} vs config.yaml={cfg_v}")
+
+# 5.0.0-rc10 (CrystalHeeler, 2026-12-30): a user's Raspberry Pi never builds AnyCam.
+_image = re.search(r'^image: "(ghcr\.io/\S+)"$', _cfg_text, re.MULTILINE)
+_flow = ROOT / ".github" / "workflows" / "image.yml"
+if not _image:
+    fail("config.yaml has no image: line - Home Assistant would build AnyCam on the user's system")
+elif not _flow.is_file() or f"\n  IMAGE: {_image.group(1)}\n" not in _flow.read_text(encoding="utf-8"):
+    fail(f".github/workflows/image.yml does not build {_image.group(1)}, which config.yaml downloads")
+else:
+    ok(f"Home Assistant downloads {_image.group(1)}, and image.yml builds it")
 
 # ── 5. Changelog ─────────────────────────────────────────────────────────────
 print("\n[5/8] Changelog check")

@@ -1220,6 +1220,11 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
     ai_recording_saved(camera_id, parts)
 
 
+def recording_now(base: str) -> bool:
+    """5.0.0-rc10 (C51): is the recording of this name still being made?"""
+    return any(ms.get("recording") and ms.get("clip_base") == base for ms in _MOTION.values())
+
+
 def _motion_quiet(camera_id: str, ms: dict, now_m: float) -> bool:
     """True once the camera's cooldown plus tail have passed with no motion."""
     cfg = _motion_cfg(camera_id)
@@ -2523,6 +2528,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     # frame arriving meanwhile cannot start a second ffmpeg.
     ms["recording"] = True
     turn = ms["rec_turn"] = object()     # 5.0.0-rc2: see _rec_abandoned
+    ms["clip_base"], ms["rec_from"] = None, time.time()      # 5.0.0-rc10 (C51): alerts, the boxes
     cfg      = _motion_cfg(camera_id)
     # C37 (CrystalHeeler, 2026-12-05): no new recording at the disk's full
     # limit, once Overwrite has had its turn; anycam_disk says why, once.
@@ -2577,6 +2583,7 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
         held = ms.pop("held_s", 0.0)
         ms["rec_queue"] = bytearray(buf.preroll(want_s))
         pre_s = buf.preroll_seconds(time.monotonic(), want_s)
+        ms["rec_from"] = time.time() - pre_s
         light = (", which includes a passing light"
                  if want_s > MOTION_PREROLL_S + held + 1e-6 else "")
         log.info(f"Motion [{camera_id}]: recording started{by} → {clip} (from "
