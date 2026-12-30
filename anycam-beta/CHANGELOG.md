@@ -1,3 +1,36 @@
+## 5.0.0-rc8
+
+Motion detection now wakes an AI, and the AI decides. It is off until you turn it on.
+
+### Added
+
+- **An AI button and window.** Turn the AI on or off for all cameras. Off: motion detection works as before.
+- **Live AI.** Motion wakes the AI and shows it where to look. It starts with a frame from about a second earlier, follows what moves, decides whether to record, names the recording, for example `Porch-20261228-101500-animal,person.mp4`, and rests when the subject is gone. The seconds before the event are in the recording.
+- **Three models to choose from:** NanoDet 320 (the default), NanoDet 416 and YOLOX-Tiny.
+- **You choose what to record:** person, animal, vehicle, carried objects, sports and electronics. The last three are off at first and were not tested on real recordings.
+- **Cameras with only a 4K stream are found automatically.** Motion detection records them, and the AI checks the file afterward.
+- **Save Raw Detections,** on by default. Motion in which the AI found nothing you chose is kept in a `Raw detections` folder inside the camera's folder. The Storage tab shows it there, and the storage limit covers it.
+- **Follow-boxes** in Enhanced View, off by default.
+- **Small, distant movement can wake the AI.** It must last a moment and stay together. It never makes a raw recording by itself. The sensitivity setting applies to it too.
+
+### Changed
+
+- **The AI is no longer part of the download of AnyCam.** Turning it on asks first, downloads it once, and works without the internet from then on.
+- **If the AI fails or the processor is too busy to judge,** motion is recorded as without the AI.
+- **When the processor is overloaded, the AI checks fewer frames.** Cameras and recordings go first. A notice shows while it lasts.
+- Vehicles now include airplanes and boats.
+
+### Removed
+
+- **YOLOv9 and ONNX Runtime.** AnyCam also deletes the files ONNX Runtime left behind.
+- The Object Recognition section of the Configuration tab. The AI window replaces it.
+
+### Known issues
+
+- **The AI can miss things.** Distant headlights at night, small or distant animals and birds are the hardest.
+- **Parked vehicles do not count.** A vehicle must arrive, leave or move.
+- **Many cameras with motion at the same time** can overload a Raspberry Pi 4.
+
 ## 5.0.0-rc5
 
 Detection zones on a phone.

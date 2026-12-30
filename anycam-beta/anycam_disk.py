@@ -9,7 +9,7 @@ and its backups, so the limits protect them too.
 
 Overwrite deletes only the files AnyCam named (<camera>[-<zone>]-<date>-<time>
 [-partNN][-<labels>].mp4 or .mkv, or the older underscore names) in the camera folders
-of a recordings folder. It never deletes the settings copies, a file changed
+of a recordings folder, and in their "Raw detections" folders. It never deletes the settings copies, a file changed
 in the last 2 minutes (it can still be open), or a file that waits for Remote
 Storage. When nothing is left to delete and the disk is still at the full
 limit, other files fill it, and AnyCam stops recording, as Stop does.
@@ -33,7 +33,7 @@ from anycam_host import H
 import anycam_backup
 import anycam_motion
 import anycam_upload
-from anycam_zones import REC_LABEL_TAIL
+from anycam_zones import RAW_FOLDER, REC_LABEL_TAIL
 
 log = logging.getLogger("anycam")
 
@@ -126,6 +126,7 @@ def _candidates(roots: list[Path], now: float) -> list[tuple[float, int, Path]]:
                        if d.is_dir() and d.name != anycam_backup.COPY_FOLDER]
         except OSError:
             continue
+        folders += [d / RAW_FOLDER for d in folders if (d / RAW_FOLDER).is_dir()]     # 5.0.0-rc8 (C48)
         for folder in folders:
             try:
                 entries = list(folder.iterdir())

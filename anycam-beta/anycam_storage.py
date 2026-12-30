@@ -35,6 +35,34 @@ def _inside(path: Path) -> bool:
     return root in path.resolve().parents
 
 
+def _folder_entry(cam_dir: Path) -> dict:
+    """One folder of the list, its newest file first. Blocking."""
+    files = []
+    for f in cam_dir.iterdir():
+        if f.suffix in (".mp4", ".mkv", ".jpg", ".jpeg"):
+            # 5.0.0 (C45): a file can get its labels, or be deleted, during the listing
+            try:
+                st = f.stat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            files.append({
+                "name":     f.name,
+                "size_mb":  round(st.st_size / 1e6, 2),
+                "mtime":    int(st.st_mtime),
+                "path":     f.relative_to(MEDIA_DIR).as_posix(),
+                "zone":     anycam_zones.rec_zone_for(f.name),   # 3.4.0 (C17)
+            })
+    files.sort(key=lambda x: x["mtime"], reverse=True)
+    return {
+        "folder":   cam_dir.relative_to(MEDIA_DIR).as_posix(),
+        "files":    files,
+        "count":    len(files),
+        "size_mb":  round(sum(f["size_mb"] for f in files), 1),
+    }
+
+
 def _storage_json(status: dict) -> str:
     """The Storage tab's list as JSON. Blocking: runs in a worker thread (5.0.0-rc2)."""
     try:
@@ -56,30 +84,10 @@ def _storage_json(status: dict) -> str:
     for cam_dir in sorted(MEDIA_DIR.iterdir()):
         if not cam_dir.is_dir() or cam_dir.name == anycam_backup.COPY_FOLDER:
             continue       # 3.8.3 (C27): the settings copies are not recordings
-        files = []
-        for f in cam_dir.iterdir():
-            if f.suffix in (".mp4", ".mkv", ".jpg", ".jpeg"):
-                # 5.0.0 (C45): a file can get its labels, or be deleted, during the listing
-                try:
-                    st = f.stat()
-                except FileNotFoundError:
-                    continue
-                if not stat.S_ISREG(st.st_mode):
-                    continue
-                files.append({
-                    "name":     f.name,
-                    "size_mb":  round(st.st_size / 1e6, 2),
-                    "mtime":    int(st.st_mtime),
-                    "path":     str(f.relative_to(MEDIA_DIR)),
-                    "zone":     anycam_zones.rec_zone_for(f.name),   # 3.4.0 (C17)
-                })
-        files.sort(key=lambda x: x["mtime"], reverse=True)
-        folders.append({
-            "folder":   cam_dir.name,
-            "files":    files,
-            "count":    len(files),
-            "size_mb":  round(sum(f["size_mb"] for f in files), 1),
-        })
+        folders.append(_folder_entry(cam_dir))
+        raw = cam_dir / anycam_zones.RAW_FOLDER
+        if raw.is_dir():   # 5.0.0-rc8 (C48): what the AI turned down, inside the camera's folder
+            folders.append({**_folder_entry(raw), "parent": cam_dir.name})
     return json.dumps({"disk": disk, "folders": folders})
 
 

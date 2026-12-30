@@ -39,8 +39,8 @@ ARG BUILD_ARCH
 #   cryptography==51.0.1
 #   asyncssh==2.25.0, typing_extensions==4.16.0 (3.6.0: SFTP upload; asyncssh
 #   2.25.0 needs cryptography 48.0.1 or newer)
-#   onnxruntime==1.32.0, numpy==2.4.6 (5.0.0, C45: object recognition; pip adds
-#   flatbuffers, packaging and protobuf for onnxruntime)
+#   (5.0.0, C48: nothing for the AI. AnyCam downloads that when the user turns
+#   the AI on, see anycam_ai_setup.py.)
 #
 # If any of these versions has rotated out of its source repo by the
 # time this Dockerfile is built, apt or pip will fail loudly and we
@@ -132,8 +132,6 @@ RUN apt-get update \
         Pillow==13.0.0 \
         asyncssh==2.25.0 \
         typing_extensions==4.16.0 \
-        onnxruntime==1.32.0 \
-        numpy==2.4.6 \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Step 3 (2.6.3): go2rtc, for Enhanced View live playback (Tier 2).
@@ -168,19 +166,6 @@ RUN case "${BUILD_ARCH}" in \
     && chmod 0755 /usr/local/bin/go2rtc \
     && echo "==> go2rtc installed:" && /usr/local/bin/go2rtc -version
 
-# Step 4 (5.0.0, C45): the object recognition model, YOLOv9 Small.
-#
-# The MIT-licensed model of MultimediaTechLab/YOLO (their v9-s weights),
-# exported to ONNX at 448 x 448 by AnyCam. Not the GPL-3.0 or AGPL-3.0 copies
-# of YOLOv9. The file is a release asset of AnyCam's own repository, fetched
-# once at build time and checked like go2rtc above.
-ARG YOLO_MODEL_SHA256=bd3b45039108455e3c5f1871a734bc5d1cb485f3c4593e3e22ba269c40f5681a
-RUN mkdir -p /models \
-    && curl -fsSL -o /models/yolov9s_448.onnx \
-        "https://github.com/crystalheeler/anycam/releases/download/model-yolov9s-448/yolov9s_448.onnx" \
-    && echo "${YOLO_MODEL_SHA256}  /models/yolov9s_448.onnx" | sha256sum -c -
-COPY www/yolov9-LICENSE.txt /models/
-
 COPY run.sh /
 COPY camera_discovery.py /
 # 3.0.0-rc1.0: the add-on is several files (anycam_modules.py lists them;
@@ -192,7 +177,9 @@ COPY anycam_page.py anycam_probe.py anycam_scan.py /
 COPY anycam_snap.py anycam_storage.py anycam_mjpeg.py anycam_zones.py /
 COPY anycam_upload.py anycam_gate.py anycam_backup.py anycam_objects.py /
 COPY anycam_net.py anycam_disk.py anycam_ha.py anycam_feed.py /
-COPY anycam_labels.py anycam_label_worker.py /
+COPY anycam_ai.py anycam_ai_setup.py anycam_ai_worker.py anycam_tracker.py /
+# 5.0.0 (C48): the licences of what the AI downloads
+COPY www/ai-LICENSES.txt /www/
 # 4.4.0 (D10, D11): the Home Assistant integration AnyCam copies into custom_components
 COPY ha_integration/anycam /ha_integration/anycam
 # 3.8.2 (B65): go2rtc runs the connection gate as its ffmpeg program.

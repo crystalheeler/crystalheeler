@@ -405,6 +405,21 @@ header h1{{cursor:pointer}}
 .zl-empty{{color:#888}}
 .stor-zone{{margin-left:8px;font-size:.72rem;color:var(--orange);border:1px solid var(--orange);border-radius:6px;padding:0 5px;max-width:45%;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}  /* 3.9.0 (C31): a list of zones */
 @media (max-width:700px){{#zone-panel{{left:8px;right:8px;top:auto;bottom:60px;width:auto;max-height:45dvh}}}}
+/* 5.0.0-rc8 (C48): the AI window and the follow-boxes */
+.ai-head{{font-size:.8rem;font-weight:600;border-top:1px solid var(--border);padding-top:8px}}
+#ai-objects{{display:flex;flex-direction:column;gap:6px}}
+.cs-modal label.ai-obj{{align-items:flex-start}}
+.ai-obj small{{display:block;color:var(--text-dim);font-size:.74rem}}
+.ai-ask{{border:1px solid var(--primary);border-radius:8px;padding:10px;font-size:.84rem}}
+.ai-ask-btns{{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}}
+.ai-cam{{display:flex;justify-content:space-between;gap:10px;font-size:.78rem;padding:3px 0}}
+.ai-cam span:last-child{{color:var(--text-dim);text-align:right}}
+#ai-svg{{position:fixed;z-index:9001;pointer-events:none}}
+#ai-svg rect{{fill:none;stroke-width:2;stroke:#c792ea}}
+#ai-svg .ai-person{{stroke:#ffd34d}}#ai-svg .ai-animal{{stroke:#4cd964}}#ai-svg .ai-vehicle{{stroke:#4f8ef7}}
+#ai-svg .ai-still{{stroke-dasharray:4 4;opacity:.6}}
+#ai-svg text{{fill:#fff;font-size:13px;paint-order:stroke;stroke:#000;stroke-width:3px}}
+#ai-over-bar{{padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--orange);color:var(--orange);font-size:.82rem}}
 .nc-modal-inner{{width:min(460px,94vw)}}
 .nc-subtitle{{font-size:.82rem;color:var(--text-dim);margin-top:-4px}}
 .nc-reasons{{display:flex;flex-wrap:wrap;gap:7px}}
@@ -470,6 +485,7 @@ header h1{{cursor:pointer}}
   <button class="btn btn-secondary" id="pscan-btn"    onclick="switchView('pscan')">&#x1F50E; Scans</button>
   <button class="btn btn-secondary" id="add-btn"      onclick="switchView('add')">&#x2795; Connect Camera</button>
   <button class="btn btn-secondary" id="storage-btn"  onclick="switchView('storage')">&#x1F4BE; Storage</button>
+  <button class="btn btn-secondary" id="ai-btn"       onclick="openAi()">&#x1F9E0; AI</button>
 
 </header>
 
@@ -477,6 +493,9 @@ header h1{{cursor:pointer}}
   <span>Restart Home Assistant to add AnyCam's cameras to Home Assistant.</span>
   <button class="btn btn-primary btn-sm" id="ha-restart-btn" onclick="haRestart()">Restart Home Assistant</button>
 </div>
+
+<div id="ai-over-bar" role="status" style="display:none">The processor is overloaded. The AI checks fewer
+  frames until that ends, and it can miss things. Cameras and recordings go on.</div>
 
 <div id="status-bar">
   <button class="btn btn-sm status-back" id="status-back" onclick="switchView('cameras')" style="display:none">&#x2190; Back to Cameras</button>
@@ -692,6 +711,37 @@ header h1{{cursor:pointer}}
   </div>
 </div>
 
+<!-- 5.0.0-rc8 (C48): the AI -->
+<div class="modal-backdrop" id="ai-modal" onclick="if(event.target.id==='ai-modal')closeAi()">
+  <div class="modal cs-modal">
+    <h3>AI</h3>
+    <label class="cs-check"><input type="checkbox" id="ai-on" onchange="aiSwitch()"> Turn the AI on</label>
+    <div class="cs-help">Motion wakes the AI. It checks the live video, follows what moves, and decides
+      whether to record and what to call the recording. Off: motion detection records everything, as before.</div>
+    <div id="ai-ask" class="ai-ask" role="alertdialog" aria-labelledby="ai-ask-text" style="display:none">
+      <div id="ai-ask-text"></div>
+      <div class="ai-ask-btns">
+        <button class="btn btn-ghost btn-sm" id="ai-ask-no" onclick="aiAnswer(false)">Cancel</button>
+        <button class="btn btn-primary btn-sm" id="ai-ask-yes" onclick="aiAnswer(true)">Download</button>
+      </div>
+    </div>
+    <div class="cs-help" id="ai-status" role="status"></div>
+    <label>Model<select id="ai-model" onchange="aiModel()"></select></label>
+    <div class="cs-help" id="ai-model-note"></div>
+    <div class="ai-head">Record these</div>
+    <div id="ai-objects"></div>
+    <div class="ai-head">Options</div>
+    <label class="cs-check"><input type="checkbox" id="ai-raw" onchange="aiSet({save_raw: this.checked})"> Save raw detections</label>
+    <div class="cs-help">Motion in which the AI found nothing you chose is kept too, in a folder named
+      Raw detections inside the camera's folder. Off: it is not kept.</div>
+    <label class="cs-check"><input type="checkbox" id="ai-boxes" onchange="aiSet({boxes: this.checked})"> Show follow-boxes</label>
+    <div class="cs-help">Boxes around what the AI follows, in Enhanced View.</div>
+    <div id="ai-cams"></div>
+    <div class="cs-error" id="ai-error"></div>
+    <div class="modal-btns"><button class="btn btn-primary btn-sm" onclick="closeAi()">Close</button></div>
+  </div>
+</div>
+
 <!-- 3.8.3 (C27): restore the motion and zone settings -->
 <div class="modal-backdrop" id="restore-modal" onclick="if(event.target.id==='restore-modal')closeRestore()">
   <div class="modal cs-modal">
@@ -843,6 +893,7 @@ header h1{{cursor:pointer}}
   <!-- 3.4.0 (C17): detection zones -->
   <canvas id="zone-still" style="display:none"></canvas>
   <svg id="zone-svg" style="display:none" xmlns="http://www.w3.org/2000/svg"></svg>
+  <svg id="ai-svg" style="display:none" xmlns="http://www.w3.org/2000/svg"></svg>
   <div id="zone-panel" style="display:none">
     <div class="zp-head" id="zone-head" onpointerdown="zonePanelDragStart(event)" title="Drag to move">
       <span class="zp-title">Detection zones</span>

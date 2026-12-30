@@ -119,8 +119,12 @@ import anycam_disk
 from anycam_disk import disk_loop, disk_recording_allowed, disk_status
 import anycam_ha                                              # 4.4.0 (D10, D11)
 from anycam_ha import ha_event
-import anycam_labels                                          # 5.0.0 (C45)
-from anycam_labels import label_loop, labels_motion, labels_recording_saved
+import anycam_ai                                              # 5.0.0 (C48)
+import anycam_ai_setup
+from anycam_ai import (
+    FRAME as AI_FRAME, FRAME_GAP_S as AI_FRAME_GAP_S, ai_awake, ai_frame, ai_live, ai_loop, ai_motion,
+    ai_recording_saved, ai_stream_ended,
+)
 import anycam_feed                                            # 4.7.0 (C39, C40, C41)
 
 log = logging.getLogger("anycam")
@@ -288,7 +292,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "5.0.0-rc5"  # must match config.yaml
+CURRENT_VERSION = "5.0.0-rc8"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -355,10 +359,6 @@ CFG_STORAGE_ACTION       = ("stop" if os.environ.get("STORAGE_FULL_ACTION", "ove
 # with the Home Assistant app.
 CFG_FEED_ALERT           = os.environ.get("FEED_ALERT_AFTER", "1min").strip().lower()
 CFG_FEED_PUSH            = os.environ.get("FEED_ALERT_PUSH", "false").lower() == "true"
-# 5.0.0 (C45, CrystalHeeler, 2026-12-28): the AI recognizes people, animals and
-# vehicles live during motion; recordings are named after them (anycam_labels.py).
-CFG_LABELS               = os.environ.get("LABEL_RECORDINGS", "true").lower() == "true"
-CFG_KEEP_UNRECOGNIZED    = os.environ.get("KEEP_UNRECOGNIZED", "true").lower() != "false"
 
 MEDIA_DIR = Path(CFG_RECORDINGS)
 
@@ -1886,6 +1886,7 @@ def make_app() -> web.Application:
     # or SIGINT sets _STOP_EVENT.
     app.on_shutdown.append(_on_shutdown)
     app.router.add_get(   "/",                                    handle_index)
+    anycam_ai.add_ai_routes(app)                                  # 5.0.0 (C48)
     anycam_ha.add_routes(app)                                     # 4.4.0 (D10, D11)
     anycam_feed.add_feed_routes(app)                                   # 4.7.0 (C39, C40, C41)
     app.router.add_get(   "/api/cameras",                         api_cameras)
@@ -2440,13 +2441,14 @@ async def main() -> None:
     # ── Motion detection (2.6.5) ──────────────────────────────────────────────
     # Re-arm the cameras armed before this restart; the keeper starts their
     # loops within MOTION_KEEPER_S, with or without a viewer.
+    anycam_ai_setup.load()               # 5.0.0 (C48): before the first detector starts
     _motion_load()
     _MOTION_TASK = asyncio.create_task(_motion_keeper())
     # 3.6.0 (C14): recordings waiting to upload, then the uploader
     upload_load()
     asyncio.create_task(upload_worker())
-    # 5.0.0 (C45): the AI looks at the cameras with motion
-    asyncio.create_task(label_loop())
+    # 5.0.0 (C48): the AI, when it is turned on in the page
+    asyncio.create_task(ai_loop())
     # C37: the storage warning, and Overwrite or Stop at the full limit
     asyncio.create_task(disk_loop())
     # 4.4.0 (D10, D11): the Home Assistant integration, discovery and its state push
@@ -2523,7 +2525,7 @@ async def main() -> None:
 
 
 # 3.0.0-rc1.1: give the other modules the names they take from this file.
-anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed, anycam_labels)
+anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed, anycam_ai, anycam_ai_setup)
 
 if __name__ == "__main__":
     asyncio.run(main())

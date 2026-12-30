@@ -464,9 +464,10 @@ function storNavUp() {
     const parent = parts.join('/') || '/';
     _storNavTo(parent === '/' ? null : parent);
   } else {
-    // Scoped mode: two levels max (null = /media/anycam root, string = subfolder)
-    // Any subfolder is one level below root, so up always goes to root
-    _storNavTo(null);
+    // Scoped mode: null = /media/anycam root, string = a camera's folder. 5.0.0
+    // (C48): that folder can hold "Raw detections", one level deeper.
+    const at = _storCurrent.lastIndexOf('/');
+    _storNavTo(at > 0 ? _storCurrent.slice(0, at) : null);
   }
 }
 
@@ -651,7 +652,7 @@ function _renderStorageView() {
       return;
     }
     // Annotate for sorting
-    const rows = folders.map(f => ({
+    const rows = folders.filter(f => !f.parent).map(f => ({
       name: f.folder, _type: 'Folder', size_mb: f.size_mb, mtime: 0,
       count: f.count, _isFolder: true
     }));
@@ -690,7 +691,8 @@ function _renderStorageView() {
     // Folder view: show files
     const folder = folders.find(f => f.folder === _storCurrent);
     const files  = folder ? folder.files : [];
-    if (!files.length) {
+    const inside = folders.filter(f => f.parent === _storCurrent);      // 5.0.0 (C48)
+    if (!files.length && !inside.length) {
       list.innerHTML = '<div class="stor-empty-msg">🎬<br><br>No recordings in this folder.</div>';
       return;
     }
@@ -699,6 +701,23 @@ function _renderStorageView() {
       _isFolder: false
     }));
     const fileFrag = document.createDocumentFragment();
+    inside.forEach(f => {
+      const row = document.createElement('div');
+      row.className = 'stor-row stor-row-folder';
+      row.style.cursor = 'pointer';
+      row.title = 'Recordings of motion in which the AI found nothing you chose';
+      row.innerHTML = '<div class="stor-row-name">'
+        + '<span style="font-size:1rem;flex-shrink:0;margin-right:4px">📁</span>'
+        + '<span class="stor-row-name-text">' + esc(f.folder.split('/').pop()) + '</span></div>'
+        + '<div class="stor-row-date"></div><div class="stor-row-type">File folder</div>'
+        + '<div class="stor-row-size"></div>'
+        + '<div class="stor-row-acts"><span style="font-size:.72rem;color:#888">'
+        + f.count + ' clip' + (f.count !== 1 ? 's' : '') + '</span></div>';
+      row.addEventListener('click', () => _storNavTo(f.folder));
+      row.addEventListener('dragover', e => e.preventDefault());
+      row.addEventListener('drop',     e => storDrop(e, f.folder));
+      fileFrag.appendChild(row);
+    });
     _sortRows(rows).forEach(f => {
       const path = _storCurrent + '/' + f.name;
       const dt   = f.mtime ? new Date(f.mtime * 1000).toLocaleString() : '';
@@ -3226,6 +3245,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && _focusCamId) closeFocus();
   else if (e.key === 'Escape' && _csCamId) closeCamSettings();
   else if (e.key === 'Escape' && document.getElementById('upload-modal').classList.contains('open')) closeUpload();
+  else if (e.key === 'Escape' && _aiOpen()) closeAi();
   else if (e.key === 'Escape' && document.getElementById('restore-modal').classList.contains('open')) closeRestore();
 });
 
@@ -3839,6 +3859,185 @@ async function zoneShowToggle() {
   svg.style.display = 'block';
   _zoneLayout();
 }
+
+/* ── 5.0.0-rc8 (C48): the AI window ──────────────────────────────────────────
+ * Each change is stored at once. Turning the AI on, or picking a model, asks
+ * first when something must be downloaded; the add-on refuses without that yes. */
+const AI_OBJECTS = [
+  ['person',      'Person', ''],
+  ['animal',      'Animal', 'Bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe'],
+  ['vehicle',     'Vehicle', 'Bicycle, car, motorcycle, bus, truck, airplane, boat'],
+  ['carried',     'Carried objects', 'Backpack, umbrella, handbag, tie, suitcase, book'],
+  ['sports',      'Sports', 'Frisbee, sports ball, kite, baseball bat, baseball glove, tennis racket'],
+  ['electronics', 'Electronics', 'Cell phone, laptop'],
+];
+const AI_KIND_NAME = {carried: 'carried object', sports: 'sports item', electronics: 'electronics'};
+const AI_POLL_MS = 250, AI_IDLE_MS = 1000, AI_STATE_MS = 30000, AI_BUSY_MS = 1000;
+let _ai = null;             // the add-on's last answer
+let _aiAsk = null;          // the change that waits for the download's yes
+let _aiStateTimer = null, _aiTimer = null;
+
+function _aiOpen() { return !!document.getElementById('ai-modal')?.classList.contains('open'); }
+
+async function aiLoad() {
+  clearTimeout(_aiStateTimer);
+  try {
+    const r = await fetch(BASE + '/api/ai');
+    const d = r.ok ? await r.json() : null;
+    if (d && d.models) { _ai = d; _aiRender(); }
+  } catch (e) { /* the next round tries again */ }
+  const busy = _aiOpen() || (_ai && _ai.download.state === 'downloading');
+  _aiStateTimer = setTimeout(aiLoad, busy ? AI_BUSY_MS : AI_STATE_MS);
+}
+
+function openAi() {
+  _aiAsk = null;
+  document.getElementById('ai-error').textContent = '';
+  document.getElementById('ai-modal').classList.add('open');
+  aiLoad();
+}
+
+function closeAi() {
+  _aiAsk = null;                       // closing the window is a Cancel
+  document.getElementById('ai-modal').classList.remove('open');
+}
+
+function _aiStatus(d) {
+  const load = d.download;
+  if (load.state === 'downloading') {
+    const pct = load.total ? Math.min(100, Math.round(load.done / load.total * 100)) : 0;
+    return 'Downloading… ' + pct + '%';
+  }
+  if (!d.enabled) return '';
+  if (d.problem === 'starting') return 'The AI is starting.';
+  if (d.problem) return 'The AI is not running (' + d.problem + '). Motion detection records everything until it is back.';
+  let text = 'The AI is on.';
+  if (d.overloaded) text += ' The processor is overloaded, so it checks fewer frames.';
+  if (d.files_waiting) text += ' Recordings waiting to be checked: ' + d.files_waiting + '.';
+  return text;
+}
+
+function _aiRender() {
+  const d = _ai;
+  if (!d) return;
+  const by = id => document.getElementById(id);
+  if (!by('ai-btn')) return;
+  by('ai-btn').classList.toggle('active', !!d.enabled);
+  by('ai-over-bar').style.display = d.overloaded ? 'block' : 'none';
+  if (!_aiOpen()) return;
+  const loading = d.download.state === 'downloading';
+  const model = loading ? d.download.model : (_aiAsk && _aiAsk.model) || d.model;
+  by('ai-on').checked = d.enabled || loading || !!_aiAsk;
+  by('ai-on').disabled = loading || !!_aiAsk;
+  const sel = by('ai-model');
+  if (sel.options.length !== d.models.length) {
+    sel.innerHTML = d.models.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>').join('');
+  }
+  if (document.activeElement !== sel || loading || _aiAsk) sel.value = model;
+  sel.disabled = loading || !!_aiAsk;
+  const m = d.models.find(x => x.id === model);
+  by('ai-model-note').textContent = m ? m.note : '';
+  by('ai-ask').style.display = _aiAsk ? 'block' : 'none';
+  if (_aiAsk) {
+    by('ai-ask-text').textContent = 'The AI needs a download of about ' + _aiAsk.mb + ' MB, once for this model. '
+      + 'After that it works without the internet. Download it now?';
+  }
+  by('ai-status').textContent = _aiStatus(d);
+  by('ai-error').textContent = d.download.state === 'error' ? 'The download failed: ' + d.download.error : by('ai-error').textContent;
+  const box = by('ai-objects');
+  if (!box.children.length) {
+    box.innerHTML = AI_OBJECTS.map(([id, name, what]) => '<label class="cs-check ai-obj"><input type="checkbox" id="ai-obj-'
+      + id + '" onchange="aiObjects(this)"><span>' + esc(name) + (what ? '<small>' + esc(what) + '</small>' : '')
+      + '</span></label>').join('');
+  }
+  for (const [id] of AI_OBJECTS) by('ai-obj-' + id).checked = d.objects.includes(id);
+  by('ai-raw').checked = d.save_raw;
+  by('ai-boxes').checked = d.boxes;
+  by('ai-cams').innerHTML = !d.enabled ? '' : '<div class="ai-head">Cameras</div>' + (d.cameras.length
+    ? d.cameras.map(c => {
+        const cam = cameras.find(x => x.id === c.id);
+        const what = c.mode === 'file' ? 'Only a 4K stream: checked after recording'
+          : c.awake ? 'Awake, ' + c.fps.toFixed(1) + ' frames a second' : 'Waiting for motion';
+        return '<div class="ai-cam"><span>' + esc(cam ? displayName(cam) : c.id) + '</span><span>' + esc(what) + '</span></div>';
+      }).join('')
+    : '<div class="cs-help">No camera has motion detection on. The AI checks the cameras that have it on.</div>');
+}
+
+async function aiSet(change) {
+  document.getElementById('ai-error').textContent = '';
+  try {
+    const r = await fetch(BASE + '/api/ai', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify(change)});
+    const d = await r.json();
+    if (r.status === 409 && d.need_download) {
+      _aiAsk = {model: change.model || _ai.model, mb: d.mb};
+    } else if (!r.ok) {
+      document.getElementById('ai-error').textContent = 'Not saved: ' + (d.error || r.status);
+    } else _ai = d;
+  } catch (e) { document.getElementById('ai-error').textContent = 'Not saved: ' + e; }
+  _aiRender();
+  if (_aiAsk) document.getElementById('ai-ask').scrollIntoView({block: 'nearest'});
+  else aiLoad();
+}
+
+function aiSwitch() { aiSet({enabled: document.getElementById('ai-on').checked}); }
+function aiModel()  { aiSet({model: document.getElementById('ai-model').value}); }
+
+function aiAnswer(yes) {
+  const ask = _aiAsk;
+  _aiAsk = null;
+  if (yes && ask) aiSet({enabled: true, model: ask.model, download: true});
+  else _aiRender();                    // the switch and the model go back to what they were
+}
+
+function aiObjects(box) {
+  const objects = AI_OBJECTS.map(o => o[0]).filter(id => document.getElementById('ai-obj-' + id).checked);
+  if (!objects.length) {
+    box.checked = true;
+    document.getElementById('ai-error').textContent = 'Choose at least one. To record without the AI, turn it off.';
+    return;
+  }
+  aiSet({objects});
+}
+
+/* The follow-boxes: from the newest frame the AI checked, so they can trail
+ * something fast. Dashed: it does not move. Off costs nothing. */
+function _aiBoxes(boxes, r) {
+  return (boxes || []).map(b => {
+    const x = b.box[0] * r.width, y = b.box[1] * r.height;
+    const w = (b.box[2] - b.box[0]) * r.width, h = (b.box[3] - b.box[1]) * r.height;
+    return '<rect class="ai-' + esc(b.kind) + (b.active ? '' : ' ai-still') + '" x="' + x.toFixed(1)
+         + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + h.toFixed(1) + '"/>'
+         + '<text x="' + x.toFixed(1) + '" y="' + Math.max(12, y - 4).toFixed(1) + '">'
+         + esc((AI_KIND_NAME[b.kind] || b.kind) + ' ' + Math.round(b.score * 100) + '%') + '</text>';
+  }).join('');
+}
+
+function _aiHide() {
+  const svg = document.getElementById('ai-svg');
+  if (svg) { svg.style.display = 'none'; svg.innerHTML = ''; }
+}
+
+async function _aiPoll() {
+  const camId = _focusCamId;
+  let wait = AI_IDLE_MS;
+  if (camId && _ai && _ai.enabled && _ai.boxes && !document.hidden && !_ze) {
+    try {
+      const d = await (await fetch(BASE + '/api/cameras/' + encodeURIComponent(camId) + '/ai')).json();
+      if (camId === _focusCamId && !d.off && d.boxes.length) {
+        const r = _zoneRect(), svg = document.getElementById('ai-svg');
+        Object.assign(svg.style, {left: r.left + 'px', top: r.top + 'px', width: r.width + 'px',
+                                  height: r.height + 'px', display: 'block'});
+        svg.setAttribute('viewBox', '0 0 ' + r.width + ' ' + r.height);
+        svg.innerHTML = _aiBoxes(d.boxes, r);
+      } else _aiHide();
+      wait = AI_POLL_MS;
+    } catch (e) { _aiHide(); }
+  } else _aiHide();
+  _aiTimer = setTimeout(_aiPoll, wait);
+}
+_aiTimer = setTimeout(_aiPoll, AI_IDLE_MS);
+_aiStateTimer = setTimeout(aiLoad, 1500);
 
 function _zoneShowOff() {
   _zoneShow = null;

@@ -43,7 +43,9 @@ NEEDS = (
     '_snap_state', '_stop_proc', '_throttle_wait_if_needed', 'build_authenticated_url',
     'snap_loop', '_card_key',
     'disk_recording_allowed',          # C37 (anycam_disk imports this file)
-    'labels_motion', 'labels_recording_saved',   # 5.0.0 (C45; anycam_labels imports this file)
+    # 5.0.0 (C48; anycam_ai imports this file)
+    'ai_awake', 'ai_frame', 'ai_live', 'ai_motion', 'ai_recording_saved', 'ai_stream_ended',
+    'AI_FRAME', 'AI_FRAME_GAP_S',
     'ha_event',                        # D11 (anycam_ha imports this file)
 )
 # Per-camera motion state
@@ -124,6 +126,9 @@ def _motion_feed(camera_id: str, thumb: tuple[bytes, float, float], now_m: float
     if not (ms and ms["enabled"]):
         return
     live = stream_t is not None
+    if live and ai_awake(camera_id):       # 5.0.0 (C48): the AI watches; this engine rests
+        _motion_tick(camera_id, ms, now_m)
+        return
     t = stream_t if live else now_m
     refs = ms.setdefault("refs", collections.deque())
     if refs and len(refs[-1][1][0]) != len(thumb[0]):
@@ -149,13 +154,15 @@ def _motion_feed(camera_id: str, thumb: tuple[bytes, float, float], now_m: float
         moved = _motion_slow_look(camera_id, ms, thumb, t)
         if moved and ms["recording"]:
             _motion_note_rec_zones(ms, [ms.get("judge_zone")])      # 3.9.0 (C31)
+    if moved and live and ai_motion(camera_id, ms, now_m):
+        _motion_tick(camera_id, ms, now_m)      # 5.0.0 (C48): woken; it decides about the recording
+        return
     if moved:
         ms["last_motion"] = now_m
         if not ms["recording"]:
             if live:
                 if ms.get("hold") is None:
                     _motion_hold_open(ms, t, now_m)      # 3.9.0-rc2.0 (B85)
-                    labels_motion(camera_id, new=True)   # 5.0.0-rc4 (C45): the AI looks from here
             else:
                 _motion_begin(camera_id)
     if live and ms.get("hold") is not None:
@@ -164,8 +171,11 @@ def _motion_feed(camera_id: str, thumb: tuple[bytes, float, float], now_m: float
         _motion_tick(camera_id, ms, now_m)
 
 
-def _motion_begin(camera_id: str) -> None:
+def _motion_begin(camera_id: str, by_ai: bool = False) -> None:
     """Start a recording (the ffmpeg writer runs as its own task)."""
+    if not by_ai:
+        ms = _motion_state(camera_id)
+        ms["ai_event"], ms["ai_pending"] = None, False       # 5.0.0 (C48)
     camera = CAMERAS.get(camera_id)
     cam_url = build_authenticated_url(camera) if camera else None
     if cam_url:
@@ -875,7 +885,7 @@ def _motion_judge(camera_id: str, prev: tuple[bytes, float, float],
     pct = frac * 100.0
     ms = _MOTION.get(camera_id) or {}
     ms["judge_zone"] = None
-    ms["moving"] = flags                               # 5.0.0-rc4 (C45): where the AI looks closely
+    ms["moving"] = flags                               # 5.0.0 (C48): where the AI looks
     ms["cmp"] = (pct, *_motion_light_dir(prev, curr, flags))      # 3.9.0 (C30)
     _motion_note_peak(camera_id, pct, spread > MOTION_LIGHT_FRACTION)
     if _cal_on():                                       # 3.8.2: the calibration log
@@ -1203,8 +1213,8 @@ def _motion_finish_files(camera_id: str, ms: dict) -> None:
     else:
         log.warning(f"Motion [{camera_id}]: recording stopped, but no file was "
                     f"written in {clip.parent} — see the REC: lines above")
-    # 5.0.0 (C45): named after what the AI saw; then the upload (C14) and recording_saved (D11)
-    labels_recording_saved(camera_id, parts)
+    # 5.0.0 (C48): named after what the AI saw; then the upload (C14) and recording_saved (D11)
+    ai_recording_saved(camera_id, parts)
 
 
 def _motion_quiet(camera_id: str, ms: dict, now_m: float) -> bool:
@@ -1559,18 +1569,6 @@ class _TsBuffer:
         head = b"".join(self.psi[pid] for pid in (0, TS_PMT_PID) if pid in self.psi)
         return head + b"".join(bytes(g[1]) for g in list(self.gops)[self._first(want_s):])
 
-    def keyframe(self) -> tuple[float, bytes] | None:
-        """5.0.0-rc4 (C45): (arrival time, MPEG-TS) of the newest whole keyframe."""
-        for start, gop in reversed(self.gops):
-            out = bytearray(b"".join(self.psi.values()))
-            for i in range(0, len(gop), TS_PACKET):
-                if ((gop[i + 1] & 0x1F) << 8) | gop[i + 2] != TS_VIDEO_PID:
-                    continue
-                if i and gop[i + 1] & 0x40:       # the next picture begins: this one is whole
-                    return start, bytes(out)
-                out += gop[i:i + TS_PACKET]
-        return None
-
     def preroll_seconds(self, now: float, want_s: float = MOTION_PREROLL_S) -> float:
         return now - self.gops[self._first(want_s)][0] if self.gops else 0.0
 
@@ -1617,6 +1615,39 @@ async def _motion_throttle(camera: dict) -> None:
         await _throttle_wait_if_needed(camera.get("ip", ""), secs, "motion")
 
 
+async def _ai_frames(camera_id: str, pipe: int) -> None:
+    """5.0.0 (C48): pass the detector's second output, whole small frames, to the AI."""
+    size = AI_FRAME[0] * AI_FRAME[1] * 3 // 2
+    reader = asyncio.StreamReader(limit=2 * size)
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(pipe, "rb", 0))
+    try:
+        while True:
+            data = await reader.readexactly(size)
+            try:
+                ai_frame(camera_id, data)
+            except Exception as ex:        # the pipe must be emptied, or ffmpeg stops detecting too
+                log.warning(f"AI [{camera_id}]: frame not taken: {type(ex).__name__}: {ex}")
+    except asyncio.IncompleteReadError:
+        pass
+    finally:
+        transport.close()
+
+
+def _detector_outputs(w: int, h: int, pipe: int | None) -> list[str]:
+    """ffmpeg's outputs: the grid pictures, and with the AI on its frames in a second pipe."""
+    grid = f"fps={MOTION_DETECT_FPS},scale={w}:{h}:flags=area,format=yuv420p"
+    if pipe is None:
+        return ["-an", "-vf", grid, "-f", "rawvideo", "pipe:1"]
+    # select drops frames of a fast stream and, unlike fps, never repeats one
+    few = f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{AI_FRAME_GAP_S})'"
+    return ["-an", "-filter_complex",
+            f"[0:v]split[a][b];[a]{grid}[grid];"
+            f"[b]{few},scale={AI_FRAME[0]}:{AI_FRAME[1]},format=yuv420p[ai]",
+            "-map", "[grid]", "-f", "rawvideo", "pipe:1",
+            "-map", "[ai]", "-fps_mode", "passthrough", "-f", "rawvideo", f"pipe:{pipe}"]
+
+
 async def _motion_detector(camera_id: str, url: str) -> None:
     """Watch the camera's small stream; feed each frame to _motion_feed."""
     ms = _motion_state(camera_id)
@@ -1631,19 +1662,23 @@ async def _motion_detector(camera_id: str, url: str) -> None:
         proc = None
         frames = 0
         src = await _go2rtc_relay(camera_id, url)     # 3.3.0 (C4)
+        with_ai, ai_t, ends = ai_live(camera_id), None, []          # 5.0.0 (C48)
         try:
+            if with_ai:
+                ends = list(os.pipe())
             proc = await asyncio.create_subprocess_exec(
                 "ffmpeg", "-nostdin", "-loglevel", "error",
                 "-rtsp_transport", "tcp", "-timeout", "8000000",
-                "-i", src, "-an",
-                "-vf", f"fps={MOTION_DETECT_FPS},scale={w}:{h}:flags=area,format=yuv420p",
-                "-f", "rawvideo", "pipe:1",
+                "-i", src, *_detector_outputs(w, h, ends[1] if with_ai else None),
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE)
+                stderr=asyncio.subprocess.PIPE, pass_fds=ends[1:])
             err_t = asyncio.create_task(_drain_stderr(proc, f"DET:{camera_id}"))
+            if with_ai:
+                os.close(ends.pop())                    # only ffmpeg writes to it
+                ai_t = asyncio.create_task(_ai_frames(camera_id, ends.pop()))
             frames = 0
             try:
-                while _motion_armed(camera_id):
+                while _motion_armed(camera_id) and ai_live(camera_id) == with_ai:
                     px = await asyncio.wait_for(proc.stdout.readexactly(size), timeout=30)
                     frames += 1
                     if frames == 1:
@@ -1670,10 +1705,18 @@ async def _motion_detector(camera_id: str, url: str) -> None:
             log.warning(f"Motion [{camera_id}]: could not start detection ffmpeg: {ex}")
         finally:
             ms["detector_live"] = False
+            for end in ends:
+                os.close(end)
+            if ai_t is not None:
+                ai_t.cancel()
+            if with_ai:
+                ai_stream_ended(camera_id)
             _go2rtc_relay_result(camera_id, src, frames > 0)
             _motion_reset_prev(camera_id)      # 2.6.7: the stream clock ends here
             if proc is not None:
                 await _stop_proc(proc, exited_grace=0.5)
+        if frames and ai_live(camera_id) != with_ai:
+            continue                     # 5.0.0 (C48): the AI was turned on or off
         if _motion_armed(camera_id):
             fails += 1
             if fails == 1:
@@ -2499,8 +2542,8 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
     if _cal_on():
         _cal_recorded(ms, zone, base)                   # 3.8.2: the calibration log
     _motion_count(ms, "rec")                                       # B96
-    labels_motion(camera_id)                                       # 5.0.0-rc4 (C45)
-    ha_event(camera_id, "motion_started", {"zone": zone})          # 4.4.0 (D11)
+    if not ms.get("ai_pending"):       # 5.0.0 (C48): else once the AI has recognized something
+        ha_event(camera_id, "motion_started", {"zone": zone})      # 4.4.0 (D11)
     by = f' by zone "{zone}"' if zone is not None else ""          # B96: one line per start
     if zone is not None:
         anycam_zones.REC_ZONES[base] = zone

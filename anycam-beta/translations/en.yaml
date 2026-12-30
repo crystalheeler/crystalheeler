@@ -74,12 +74,3 @@ configuration:
       motion_clip_padding_secs:
         name: Global Recording Tail (seconds)
         description: "Extra recording time after the cooldown."
-  object_recognition:
-    name: Object Recognition
-    fields:
-      label_recordings:
-        name: Recognize Objects
-        description: "Recognizes people, animals and vehicles live during motion, and names the recording after them. Runs on this device, never in the cloud."
-      keep_unrecognized:
-        name: Keep Recordings Without a Recognized Object
-        description: "Off deletes a recording when it ends and nothing in it was recognized. Recognition can miss small, distant or dark subjects."

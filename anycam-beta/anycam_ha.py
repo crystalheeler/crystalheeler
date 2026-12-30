@@ -158,8 +158,9 @@ def camera_view(cam: dict, now: float | None = None) -> dict:
     cid = cam.get("id") or ""
     now = time.monotonic() if now is None else now
     ms = anycam_motion._MOTION.get(cid) or {}
-    recording = bool(ms.get("recording"))
-    motion = recording or (bool(ms.get("enabled"))
+    # 5.0.0 (C48): not while the AI has not recognized anything in it
+    recording = bool(ms.get("recording")) and not ms.get("ai_pending")
+    motion = recording or (bool(ms.get("enabled")) and not ms.get("ai_pending")
                            and now - (ms.get("last_motion") or 0.0) <= MOTION_SHOW_S)
     return {
         "id": cid,

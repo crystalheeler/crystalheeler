@@ -26,7 +26,9 @@ ZONES: dict[str, dict] = {}  # camera_id -> {"zones": [...], "zones_only": bool}
 REC_ZONES: dict[str, str] = {}
 REC_ZONES_MAX = 2000
 # 5.0.0 (C45): what the AI recognized, at the end of a recording's name, "-animal,person"
-REC_LABEL_TAIL = r"-((?:animal|person|vehicle)(?:,(?:animal|person|vehicle))*)"
+_KIND = "(?:animal|carried|electronics|person|sports|vehicle)"
+RAW_FOLDER = "Raw detections"     # 5.0.0-rc8 (C48): in a camera folder: what the AI turned down
+REC_LABEL_TAIL = rf"-({_KIND}(?:,{_KIND})*)"
 _MASKS: dict[tuple, list] = {}   # (camera_id, grid) -> [(zone, cells)], built once
 
 

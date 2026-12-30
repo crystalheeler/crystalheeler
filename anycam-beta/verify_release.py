@@ -94,7 +94,7 @@ except SyntaxError as e:
 # 3.0.0-rc1.0: the module list must match what the code imports and what the
 # image copies. A file missing from the Dockerfile fails only on the device.
 _local = {p.name for p in ROOT.glob("*.py")}
-_imported = {"camera_discovery.py", "anycam_label_worker.py"}     # 5.0.0: the worker runs as its own process
+_imported = {"camera_discovery.py", "anycam_ai_worker.py"}     # 5.0.0: the worker runs as its own process
 for _m in MODULES:
     for _n in ast.walk(ast.parse(_sources[_m])):
         _names = ([a.name for a in _n.names] if isinstance(_n, ast.Import)
@@ -333,9 +333,10 @@ CONTRACTS = {
     "_motion_slow_look":     ['ms.get("lp")', "_motion_slow_forget", "slow_taint"],
     "_motion_tick":          ["_stop_recording", "_motion_quiet"],
     # 2.6.6: live-stream detection, and the pre-roll buffer recordings start from.
-    "_motion_detector":      ["MOTION_DETECT_FPS", "rawvideo", "_motion_feed",
-                              '"detector_live"', "_stop_proc",
-                              "format=yuv420p", "_motion_colour"],
+    "_motion_detector":      ["_detector_outputs(", "_motion_feed", '"detector_live"', "_stop_proc",
+                              "_motion_colour"],
+    # 5.0.0 (C48): one decoder makes the comparison grid and the AI's frames
+    "_detector_outputs": ["MOTION_DETECT_FPS", "rawvideo", "format=yuv420p", "AI_FRAME"],
     "_motion_buffer":        ['"-c:v", "copy"', "_TsBuffer()", "rec_queue",
                               "_motion_write", "_stop_proc"],
     # 3.4.0 (C17): the comparison moved to _motion_cells, which also flags each cell
@@ -620,6 +621,7 @@ R10_WIDTH = {".modal", ".cs-modal"}           # width capped by the screen
 R10_BARS = {"#focus-bar"}                     # grow, never a fixed height
 R10_TOASTS = {"#toast"}                       # never wider than the screen
 R10_EXEMPT = {"#card-drop-line": "a 2 px drop line",
+              "#ai-svg": "follow-boxes, laid exactly over the live picture; not clickable",
               "#focus-overlay": "full screen by design",
               ".modal-backdrop": "full screen; its .modal is checked",
               "#zone-svg,#zone-still": "drawing layers that cover the picture"}
@@ -675,6 +677,9 @@ if audit_ok:
 # (accepted: a built-in list covers it with no internet).
 _OUTSIDE_OK = {"supervisor", "localhost", "127.0.0.1", "www.w3.org", "www.onvif.org",
                "docs.oasis-open.org", "schemas.xmlsoap.org", "standards-oui.ieee.org"}
+# 5.0.0 (C48): the AI's files, once, only after the user agreed to the download
+# (CrystalHeeler ordered it, 2026-12-29); each is checked by its SHA-256.
+_OUTSIDE_AI = {("anycam_ai_setup.py", "files.pythonhosted.org"), ("anycam_ai_setup.py", "github.com")}
 _outside_ok = True
 import ipaddress as _ipa
 for _m in MODULES + ["run.sh", "config.yaml"]:
@@ -684,7 +689,7 @@ for _m in MODULES + ["run.sh", "config.yaml"]:
         # A host name with a dot and letters ("http://..." in a comment is no host;
         # an IP address is checked below).
         _named = re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", _h) and re.search(r"[a-z]", _h)
-        if _named and _h not in _OUTSIDE_OK:
+        if _named and _h not in _OUTSIDE_OK and (_m, _h) not in _OUTSIDE_AI:
             fail(f"B92 outside address {_mt.group(0)} in {_m}")
             _outside_ok = False
     for _mt in re.finditer(r"\b(?:stuns?|turns?):[A-Za-z0-9.-]+\.[A-Za-z]{2,}", _txt):
@@ -879,15 +884,27 @@ def _check_build_inputs() -> bool:
             and f"/{ver}/www/video-rtc.js" not in (ROOT / "www" / "video-rtc.js").read_text(encoding="utf-8"):
         fail(f"F1 www/video-rtc.js is not the player of go2rtc {ver}")
         good = False
-    # 5.0.0 (C45): the recognition model is AnyCam's own release asset
-    model = re.search(r"/crystalheeler/anycam/releases/download/([^/]+)/([^\s\"]+)", _docker)
-    pinned = re.search(r"^ARG YOLO_MODEL_SHA256=(\S+)", _docker, re.MULTILINE).group(1)
-    rel = _json.loads(_get(f"https://api.github.com/repos/crystalheeler/anycam/releases/tags/{model.group(1)}"))
-    if {a["name"]: a.get("digest") for a in rel["assets"]}.get(model.group(2)) == f"sha256:{pinned}":
-        ok(f"{model.group(2)} digest matches the release {model.group(1)}")
-    else:
-        fail(f"F1 {model.group(2)} digest differs from the release {model.group(1)}")
-        good = False
+    # 5.0.0 (C48): what the AI downloads: each address answers, with the size written down.
+    # AnyCam checks the SHA-256 on the device; PyPI and GitHub list theirs here.
+    import anycam_ai_setup as _ai
+    from urllib.parse import urlsplit as _split
+    gets = [g for libs in _ai.LIBS.values() for g in libs] + [m["get"] for m in _ai.MODELS.values()]
+    known = {}
+    for pkg, version in re.findall(r"(ncnn|numpy)-([\d.]+\d)", _ai.LIB_VERSION):
+        for u in _json.loads(_get(f"https://pypi.org/pypi/{pkg}/{version}/json"))["urls"]:
+            known[u["url"]] = (u["digests"]["sha256"], u["size"])
+    for url in {g[0] for g in gets if _split(g[0]).netloc == "github.com"}:
+        owner, repo, tag, name = re.match(r"https://github.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.+)", url).groups()
+        for a in _json.loads(_get(f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"))["assets"]:
+            if a["name"] == name:
+                known[url] = ((a.get("digest") or "").removeprefix("sha256:"), a["size"])
+    for url, digest, size in sorted(set(gets)):
+        have = known.get(url)
+        if have and have[1] == size and have[0] in (digest, ""):       # older GitHub assets list no digest
+            ok(f"AI download {url.rsplit('/', 1)[-1]} matches its source")
+        else:
+            fail(f"F1 AI download {url} differs from its source: {have}")
+            good = False
     # base image: the multi-arch index has both platforms
     base = re.search(r"^ARG BUILD_FROM=(\S+)", _docker, re.MULTILINE)
     if not base:
