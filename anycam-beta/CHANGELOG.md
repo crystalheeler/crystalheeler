@@ -1,3 +1,11 @@
+## 5.0.0-rc15
+
+The AI's close-up follows what moves, so fewer passing cars are missed.
+
+### Changed
+
+- **The AI's close-up goes to what moves now.** Place and size of the movement are measured again for every look, so the close-up grows and moves along with a passing car. Before, both were measured once, when the movement was noticed. The first look leaves extra room (2.2 times the size of what moved, then 1.6; never closer than a third of the picture). If two things move, they take turns. The front and the back of a large vehicle with a plain side, such as a white van, count as one thing. A parked car no longer keeps the close-up small. Every fourth look still sees the whole picture.
+
 ## 5.0.0-rc14
 
 Ignore what the AI gets wrong, and no more lost recordings.

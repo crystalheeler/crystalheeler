@@ -56,7 +56,7 @@ import anycam_upload
 import anycam_zones
 from anycam_host import read_store, write_store
 from anycam_zones import RAW_FOLDER
-from anycam_tracker import LOST_S, NEW_SCORE, REMEMBER_S, Scene, Track, Tracker, _mid, iou
+from anycam_tracker import LOST_S, REMEMBER_S, Scene, Track, Tracker, _mid, iou
 
 log = logging.getLogger("anycam")
 
@@ -80,6 +80,16 @@ BUSY_S = 10.0             # not even NOTHING_LOOKS looks in this time: the AI is
 STILL_S = 60.0            # stands still this long: the recording ends, and moving starts the next one
 BEGIN_AGAIN_S = 5.0       # a recording that could not start is not tried at every frame
 SHOW_MIN = 0.33           # the close-up's smallest side, as a share of the picture
+# where the close-up goes: place and size of what moves are measured again for every look
+NOW_GRID = (160, 96)      # this frame is compared with ...
+NOW_BACK_S = 0.4          # ... the one about this long before
+NOW_COARSE = 4            # changed cells are put together in blocks of this many each way
+NOW_NEAR = 2              # blocks this close belong to one object (the front and the back of a car)
+NOW_HALF = 0.8            # a part that only got brighter, or only darker, by this share is one end of something
+NOW_MOST = 0.6            # more of the picture than this: a change of light, not an object
+NOW_ROOM = 1.6            # the close-up is this many times as large as what moved
+FIRST_ROOM = 2.2          # ... and the first look, when the size is least certain, this many
+NOW_SECOND = 0.25         # a second moving thing at least this large gets every other look
 IN_AREA_SHARE = 0.25      # this much of a box inside the detection area counts, or its feet
 BOXES_LATE_S = 0.2        # the player: a live frame reaches the AI this long after the recording has it
                           # (three cameras of a Lorex DVR on a Pi 4: 0.5 to 0.75 s)
@@ -481,8 +491,7 @@ def judged(camera_id: str, a: dict, t: float, found: list, view: list, frame: by
     if len(a["times"]) > 2:
         tracker.pace((a["times"][-1] - a["times"][0]) / (len(a["times"]) - 1))
     finds = anycam_ignore.left(camera_id, _in_picture(found, view))
-    sure = setup.start_scores()
-    a["misses"] = 0 if any(f[1] >= sure.get(f[0], NEW_SCORE) for f in finds) else a["misses"] + 1
+    a["misses"] += 1
     if frame is not None:
         a["scene"].add(t, _grey(frame, FRAME))
     tracks = tracker.update(t, finds, a["scene"] if frame is not None else None)
@@ -823,6 +832,69 @@ def ai_stream_ended(camera_id: str) -> None:
         cam["small"] = None
 
 
+def _moving_now(camera_id: str, frame: tuple) -> list[list]:
+    """The boxes of what is moving in this frame, the largest first: what differs from a moment before."""
+    taken, data, _number = frame
+    before = [f for f in _cam(camera_id)["ring"] if 0.2 <= taken - f[0] <= 1.0 and len(f[1]) == FRAME_BYTES]
+    if not before or len(data) != FRAME_BYTES:
+        return []
+    old = min(before, key=lambda f: abs(taken - NOW_BACK_S - f[0]))[1]
+    old, new = (_grey(d, FRAME).resize(NOW_GRID, Image.Resampling.BOX) for d in (old, data))
+    change = ImageChops.subtract(new, old, 1, 128)
+    usual = ImageStat.Stat(change).median[0]  # the whole picture got this much brighter or darker
+    up, down = (change.point([255 * (sign * (v - usual) > SMALL_DELTA) for v in range(256)]) for sign in (1, -1))
+    marks = ImageChops.add(up, down)
+    w, h = NOW_GRID[0] // NOW_COARSE, NOW_GRID[1] // NOW_COARSE
+    # a block counts when 3 of its 16 cells changed
+    left = {i for i, v in enumerate(marks.reduce(NOW_COARSE).tobytes()) if v >= 45}
+    if len(left) > NOW_MOST * w * h:
+        return []
+    ups, downs = up.reduce(NOW_COARSE).tobytes(), down.reduce(NOW_COARSE).tobytes()
+    cells, (gw, gh) = watched_cells(camera_id), anycam_zones.ZONE_GRID
+    near = range(-NOW_NEAR, NOW_NEAR + 1)
+    parts = []
+    while left:
+        todo, group = [left.pop()], []
+        while todo:
+            i = todo.pop()
+            group.append((i % w, i // w))
+            for j in [(i // w + dy) * w + i % w + dx for dy in near for dx in near if 0 <= i % w + dx < w]:
+                if j in left:
+                    left.discard(j)
+                    todo.append(j)
+        watched = cells is None or any(int((y + .5) / h * gh) * gw + int((x + .5) / w * gw) in cells
+                                       for x, y in group)
+        brighter, darker = (sum(c[y * w + x] for x, y in group) for c in (ups, downs))
+        xs, ys = [x for x, _y in group], [y for _x, y in group]
+        x, y = min(xs) * NOW_COARSE, min(ys) * NOW_COARSE
+        exact = marks.crop((x, y, (max(xs) + 1) * NOW_COARSE, (max(ys) + 1) * NOW_COARSE)).getbbox()
+        parts.append((len(group), [(x + exact[0]) / NOW_GRID[0], (y + exact[1]) / NOW_GRID[1],
+                                   (x + exact[2]) / NOW_GRID[0], (y + exact[3]) / NOW_GRID[1]],
+                      max(brighter, darker) >= NOW_HALF * (brighter + darker), watched))
+    parts.sort(key=lambda p: -p[0])
+    # between its ends, a large vehicle with a plain side does not change: its front and its back
+    # come out as two parts. Each only got brighter or only darker, while something seen whole did
+    # both (where it is, and where it was). Two such ends at the same height are one thing; one of
+    # them may cross from a light to a dark ground, then the heights have to agree better.
+    def same(a: tuple, b: tuple) -> bool:
+        both = min(a[1][3], b[1][3]) - max(a[1][1], b[1][1])
+        high = sorted((a[1][3] - a[1][1], b[1][3] - b[1][1]))
+        return (a[2] and b[2] and both >= .5 * high[0]) or ((a[2] or b[2]) and both >= .8 * high[1])
+    out = []
+    while parts:
+        part = parts.pop(0)
+        size, box, _end, watched = part
+        other = next((p for p in parts if p[0] >= NOW_SECOND * size and same(part, p)), None)
+        if other is not None:
+            parts.remove(other)
+            size, watched, b = size + other[0], watched or other[3], other[1]
+            box = [min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])]
+        if watched:
+            out.append((size, box))
+    out.sort(reverse=True)
+    return [box for size, box in out[:2] if size >= NOW_SECOND * out[0][0]]
+
+
 def _around(box: list, room: float) -> list:
     """A view around the box, as high as it is wide in shares, inside the picture."""
     side = max(SHOW_MIN, min(1.0, max(box[2] - box[0], box[3] - box[1]) * room))
@@ -833,8 +905,8 @@ def _around(box: list, room: float) -> list:
     return [x, y, x + side, y + side]
 
 
-def view_for(a: dict, t: float) -> list:
-    """Where the next look goes: close up on what is followed or moved; every 4th sees everything."""
+def view_for(a: dict, t: float, moving: list) -> list:
+    """Where the next look goes: close up on what is followed or moves now; every 4th sees everything."""
     if a["sent"] % 4 == 3:
         return WHOLE
     follow = [k.expected(t) for k in a["tracker"].tracks
@@ -842,8 +914,12 @@ def view_for(a: dict, t: float) -> list:
     if follow:
         return _around([min(b[0] for b in follow), min(b[1] for b in follow),
                         max(b[2] for b in follow), max(b[3] for b in follow)], 2.0)
-    if a["box"]:
-        return _around(a["box"], 1.5 * 1.35 ** min(a["misses"], 6))
+    room = NOW_ROOM if a["sent"] else FIRST_ROOM
+    if moving:
+        a["box"] = moving[a["sent"] % len(moving)]
+        return _around(a["box"], room)
+    if a["box"]:                              # nothing moves right now: around the last place, wider each time
+        return _around(a["box"], room * 1.35 ** min(a["misses"], 6))
     return WHOLE
 
 
@@ -864,7 +940,7 @@ async def _look_live(scanner: Scanner, camera_id: str, a: dict, frame: tuple) ->
     cam = _cam(camera_id)
     taken, data, number = frame
     a["first"], a["done"], cam["looked"] = None, max(number, a["done"]), time.monotonic()
-    view = view_for(a, taken)
+    view = view_for(a, taken, _moving_now(camera_id, frame))
     a["sent"] += 1
     job = {"taken": taken, "view": view, "found": None, "over": False, "frame": data}
     a["queue"].append(job)
