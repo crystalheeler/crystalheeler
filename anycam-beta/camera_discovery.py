@@ -51,7 +51,7 @@ from anycam_host import read_store, write_store             # 5.0.0-rc2
 import anycam_motion
 from anycam_motion import (
     _MOTION, _cam_folder_name, _motion_keeper, _motion_load, _motion_on_frame,
-    _motion_reset_prev, _motion_save, _motion_uses_snapshots, api_motion_all, api_motion_copy,
+    _motion_reset_prev, _motion_restart_detector, _motion_save, _motion_uses_snapshots, api_motion_all, api_motion_copy,
     api_motion_restore, api_motion_settings, api_motion_status, api_motion_toggle,
     api_motion_zones, motion_card_removed, motion_recorders_off, recording_now, set_armed,
 )
@@ -123,10 +123,12 @@ import anycam_ai                                              # 5.0.0 (C48)
 import anycam_ai_alerts                                       # 5.0.0-rc9 (C50)
 import anycam_ai_setup
 import anycam_ignore                                          # 5.0.0 (C52)
+import anycam_ptz                                             # 5.0.0-rc16: cameras that turn
 from anycam_ai import (
     FRAME as AI_FRAME, FRAME_GAP_S as AI_FRAME_GAP_S, ai_awake, ai_frame, ai_live, ai_loop, ai_motion,
     ai_ready, ai_recording_saved, ai_snapshot, ai_stream_ended,
 )
+import anycam_link                                            # 5.0.0-rc16 (C53)
 import anycam_feed                                            # 4.7.0 (C39, C40, C41)
 
 log = logging.getLogger("anycam")
@@ -294,7 +296,7 @@ OUI_MAX_AGE_DAYS = 30  # re-download once a month
 # fingerprints will be submitted automatically.
 COMMUNITY_ENDPOINT = os.environ.get("ANYCAM_COMMUNITY_URL", "")
 
-CURRENT_VERSION = "5.0.0-rc15"  # must match config.yaml
+CURRENT_VERSION = "5.0.0-rc16"  # must match config.yaml
 
 INGRESS_PATH = os.environ.get("INGRESS_PATH", "").rstrip("/")
 PORT         = int(os.environ.get("INGRESS_PORT", 8099))
@@ -1895,7 +1897,9 @@ def make_app() -> web.Application:
     app.router.add_get(   "/",                                    handle_index)
     anycam_ai.add_ai_routes(app)                                  # 5.0.0 (C48)
     anycam_ignore.add_ignore_routes(app)                          # 5.0.0 (C52)
+    anycam_ptz.add_ptz_routes(app)                                # 5.0.0-rc16
     anycam_ha.add_routes(app)                                     # 4.4.0 (D10, D11)
+    anycam_link.add_link_routes(app)                                   # 5.0.0-rc16 (C53)
     anycam_feed.add_feed_routes(app)                                   # 4.7.0 (C39, C40, C41)
     app.router.add_get(   "/api/cameras",                         api_cameras)
     app.router.add_get(   "/api/scan/status",                     api_scan_status)
@@ -2460,12 +2464,15 @@ async def main() -> None:
     asyncio.create_task(upload_worker())
     # 5.0.0 (C48): the AI, when it is turned on in the page
     asyncio.create_task(ai_loop())
+    # 5.0.0-rc16: cameras that turn: what they can report, and whether they move now
+    asyncio.create_task(anycam_ptz.ptz_loop())
     # C37: the storage warning, and Overwrite or Stop at the full limit
     asyncio.create_task(disk_loop())
     # 4.4.0 (D10, D11): the Home Assistant integration, discovery and its state push
     asyncio.create_task(anycam_ha.ha_start())
     # 4.7.0 (C39, C40): each feed's light, and the feed-lost alerts
     asyncio.create_task(anycam_feed.feed_loop())
+    asyncio.create_task(anycam_link.link_loop())                       # 5.0.0-rc16 (C53)
 
     # ── Graceful shutdown plumbing ────────────────────────────────────────────
     # _STOP_EVENT is set by SIGTERM/SIGINT handlers below. main() blocks on it,
@@ -2536,7 +2543,7 @@ async def main() -> None:
 
 
 # 3.0.0-rc1.1: give the other modules the names they take from this file.
-anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed, anycam_ai, anycam_ai_setup, anycam_ai_alerts, anycam_ignore)
+anycam_host.bind(globals(), anycam_motion, anycam_storage, anycam_go2rtc, anycam_probe, anycam_scan, anycam_brand, anycam_page, anycam_focus, anycam_snap, anycam_credentials, anycam_mjpeg, anycam_upload, anycam_disk, anycam_ha, anycam_feed, anycam_ai, anycam_ai_setup, anycam_ai_alerts, anycam_ignore, anycam_link, anycam_ptz)
 
 if __name__ == "__main__":
     asyncio.run(main())

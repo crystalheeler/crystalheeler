@@ -52,6 +52,7 @@ import anycam_ai_setup as setup
 import anycam_boxes
 import anycam_ignore
 import anycam_motion
+import anycam_ptz
 import anycam_upload
 import anycam_zones
 from anycam_host import read_store, write_store
@@ -311,7 +312,7 @@ def _mute(cam: dict, box: list, now: float) -> None:
 # ── asleep and awake ─────────────────────────────────────────────────────────
 def ai_live(camera_id: str) -> bool:
     """Does the AI watch this camera live? Then its detector also keeps frames for it."""
-    return setup.on()
+    return setup.on() or anycam_ptz.is_on(camera_id)      # 5.0.0-rc16: a turn shows in them too
 
 
 def ai_ready() -> bool:
@@ -369,15 +370,33 @@ def ai_motion(camera_id: str, ms: dict, now: float, there: tuple | None = None, 
     for other in _CAMS.values():
         other["round"] = None                 # the once-a-second looks stop everywhere, and begin afresh later
     if setup.SETTINGS["save_raw"]:
-        # record it now; whether it is a recording or a raw detection is known when it ends
-        ms["last_motion"] = now
-        if ms["recording"]:
-            _event_of(ms)
+        if anycam_ptz.is_on(camera_id):         # 5.0.0-rc16: it may be a turn that shows a moment later
+            cam["awake"]["raw_at"] = now + anycam_ptz.WAIT_S
         else:
-            _begin(camera_id, ms, 0.0, pending=True)
+            _record_raw(camera_id, ms, now, 0.0)
     if _WAKEUP is not None:
         _WAKEUP.set()
     return True
+
+
+def _record_raw(camera_id: str, ms: dict, now: float, held: float) -> None:
+    """Record it now; whether it is a recording or a raw detection is known when it ends."""
+    ms["last_motion"] = now
+    if ms["recording"]:
+        _event_of(ms)
+    else:
+        _begin(camera_id, ms, held, pending=True)
+
+
+def _turned(camera_id: str, cam: dict, now: float) -> bool:
+    """5.0.0-rc16: does the camera turn right now? At a turn all that was seen before it is forgotten."""
+    turns = anycam_ptz.turning(camera_id, now), anycam_ptz.turns(camera_id)
+    if turns[1] != cam.get("turns", 0):
+        cam["turns"] = turns[1]
+        _sleep(camera_id, "the camera turns")
+        cam["ring"].clear()
+        cam["small"], cam["round"], cam["known"], cam["muted"] = None, None, [], []
+    return turns[0]
 
 
 def _sleep(camera_id: str, why: str) -> None:
@@ -499,7 +518,17 @@ def judged(camera_id: str, a: dict, t: float, found: list, view: list, frame: by
     here = [k for k in tracker.tracks if _active(k, t) and t - k.seen <= max(GONE_S, 3 * tracker.gap)
             and k.kind in wanted and counts_here(k.box, cells)]
     if here:
-        a["seen"], a["last"] = True, now
+        a["last"] = now
+    held = a.get("held")
+    if anycam_ptz.is_on(camera_id) and not a["seen"]:
+        # 5.0.0-rc16: what is recognized first waits a moment; a turn may show a little late
+        if here and held is None:
+            a["held"] = now, here, t
+        if (held := a.get("held")) and now - held[0] >= anycam_ptz.WAIT_S:
+            a["seen"] = True
+            _recognized(camera_id, ms, a, here or held[1], now - (t if here else held[2]))
+    elif here:
+        a["seen"] = True
         _recognized(camera_id, ms, a, here, now - t)
     _draw(ms, a, tracks, here, t)
     if here:
@@ -797,6 +826,16 @@ async def _watch_load() -> None:
 def ai_frame(camera_id: str, data: bytes) -> None:
     """The detector's newest live frame (yuv420p, FRAME)."""
     cam, now = _cam(camera_id), time.monotonic()
+    if anycam_ptz.is_on(camera_id):               # 5.0.0-rc16
+        anycam_ptz.picture(camera_id, now, _grey(data, FRAME))
+        if _turned(camera_id, cam, now):
+            return
+        a = cam["awake"]
+        if a is not None and now >= a.get("raw_at", float("inf")):
+            del a["raw_at"]
+            _record_raw(camera_id, anycam_motion._motion_state(camera_id), now, now - a["t"])
+        if not setup.on():
+            return
     cam["number"] += 1
     cam["ring"].append((now, data, cam["number"]))
     if cam["awake"] is None:
@@ -815,6 +854,8 @@ def ai_snapshot(camera_id: str, jpeg: bytes) -> None:
     cam, now = _cam(camera_id), time.monotonic()
     if cam["snap"] is not None and cam["snap"] == hash(jpeg):
         return                                # the camera sends a whole picture only every few seconds
+    if anycam_ptz.is_on(camera_id) and _turned(camera_id, cam, now):       # 5.0.0-rc16
+        return
     cam["snap"], cam["number"] = hash(jpeg), cam["number"] + 1
     cam["ring"].clear()
     cam["ring"].append((now, jpeg, cam["number"]))
@@ -824,6 +865,7 @@ def ai_snapshot(camera_id: str, jpeg: bytes) -> None:
 
 def ai_stream_ended(camera_id: str) -> None:
     """The detector's stream stopped."""
+    anycam_ptz.stream_ended(camera_id)
     cam = _CAMS.get(camera_id)
     if cam:
         if cam["awake"] is not None:
@@ -1178,7 +1220,9 @@ def recognized(pictures: list[list], cells: set[int] | None, wanted: list[str], 
 async def _scan_file(camera_id: str, path: Path, job: FileLook) -> list[str]:
     """Look through one file, a frame for each second of it; what is in it. Saves its boxes."""
     w, h = FILE_FRAME
-    count, pictures, last, scene = w * h * 3 // 2, [], None, Scene(keep=float("inf"))
+    count, last, scene = w * h * 3 // 2, None, Scene(keep=float("inf"))
+    # 5.0.0-rc16: a camera that turns begins a new part after each turn: (its first second, pictures, scene)
+    parts, second, before = [(0, [], scene)], 0, None
     proc = await asyncio.create_subprocess_exec(
         "nice", "-n", "19", "ffmpeg", "-nostdin", "-v", "error", "-threads", "2",
         "-i", str(path), "-an",
@@ -1192,6 +1236,16 @@ async def _scan_file(camera_id: str, path: Path, job: FileLook) -> list[str]:
                 break
             grey = _grey(frame, FILE_FRAME)
             small = grey.resize(FILE_CELLS, Image.Resampling.BOX)
+            second += 1
+            if anycam_ptz.is_on(camera_id):
+                turned, before = before is not None and anycam_ptz.jumped(before, grey), grey
+                if turned:
+                    last, scene = None, None
+                    continue
+                if scene is None:
+                    scene = Scene(keep=float("inf"))
+                    parts.append((second - 1, [], scene))
+            pictures = parts[-1][1]
             scene.add(float(len(pictures)), grey)
             near = _file_moving(last, small) if last is not None else None
             last, finds = small, []
@@ -1204,13 +1258,16 @@ async def _scan_file(camera_id: str, path: Path, job: FileLook) -> list[str]:
         if proc.returncode is None:
             proc.kill()
         await proc.wait()
-    if not pictures:
+    if not second:
         raise RuntimeError("no picture in it")
-    drawn = []
-    names = await asyncio.to_thread(recognized, pictures, watched_cells(camera_id), setup.SETTINGS["objects"],
-                                    setup.start_scores(), scene, drawn)
-    anycam_boxes.write(path, anycam_boxes.objects_in(drawn, 0.0, float(len(pictures))))
-    return names
+    names, drawn = set(), []
+    for start, pictures, scene in parts:
+        found = []
+        names.update(await asyncio.to_thread(recognized, pictures, watched_cells(camera_id), setup.SETTINGS["objects"],
+                                             setup.start_scores(), scene, found))
+        drawn += [(kind, [[t + start, *rest] for t, *rest in finds]) for kind, finds in found]
+    anycam_boxes.write(path, anycam_boxes.objects_in(drawn, 0.0, float(second)))
+    return sorted(names)
 
 
 async def file_step() -> bool:

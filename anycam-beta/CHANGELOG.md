@@ -1,3 +1,32 @@
+## 5.0.0-rc16
+
+Cameras that turn, a light for the full connection to each camera, and a warning when a stream is stuck.
+
+### Added
+
+- **Motion detection for cameras that turn (PTZ).** Switch on "This camera turns (PTZ)" in the camera's settings, under Motion. While the camera turns, detection pauses; about a second after it stops, detection starts again from the new view. A recording of something recognized goes on through the turn, for up to a minute. AnyCam asks the camera about three times a second whether it moves (over ONVIF, or a Hikvision's own protocol) and watches the picture as well. The switch is off for every camera until you turn it on.
+- **After a scan AnyCam asks cameras that call themselves PTZ what they can report,** once and without a login, and the camera's settings show the answer.
+- **Every turn is in the log:** when it was noticed, by what, and when detection started again.
+- **A strip on the card when a stream is stuck.** If one of a camera's streams has not started again for a minute, a yellow strip along the bottom of its picture says so, for example "Full-quality stream stuck since 3:21 PM". It also shows when a camera's sound does not arrive any more, but only for a camera that has had real sound before, not one that only ever sent silence. Tap it to see why and what it affects. It goes away by itself.
+
+### Changed
+
+- **The light shows the full connection from the device you are looking at AnyCam on to the camera.** It has nothing to do with video any more. It is measured in two parts, every 2 seconds, and added up: your device to AnyCam, and AnyCam to the camera. The typical times of the last 10 seconds count. Green: under 50 milliseconds and nothing lost. Yellow: 50 to 500 milliseconds, or an answer on either part that was lost or took over 2 seconds. Red: over 500 milliseconds, or no answer for 5 seconds on either part. A camera that does not answer pings gets a timed connection every 30 seconds instead.
+- **On the card, the light is now the dot beside the camera's name,** no longer on the picture. Until a camera is set up, the dot shows setup problems as before. In Enhanced View the light stays where it was, with "Connection stability" beside it. Tap it to see both times.
+
+### Fixed
+
+- **A camera that announces sound but sends none no longer blocks its full-quality stream.** AnyCam waited for the sound and held the video back, so recordings lacked the seconds before the motion, for as long as the sound stayed away. Now, after 30 seconds without any data, it goes on without sound and reads the stream straight from the camera instead of through go2rtc.
+- **The sound comes back by itself.** While it is missing, AnyCam looks for it every 10 minutes and uses it again once it arrives, never in the middle of a recording.
+
+### Known issues
+
+- Nothing is detected during a turn, or for 1 to 1.5 seconds after it. A camera that never stops turning, or follows people by itself, misses a lot.
+- Zones and Ignored are not used on a camera with the switch on. They are kept.
+- New alerts and names on such a camera come up to about half a second later.
+- A sudden change of light, or something that fills half the picture, can look like a turn and pauses detection for a moment.
+- A camera that allows few connections, such as the Microseven, is not asked; only its picture is watched.
+
 ## 5.0.0-rc15
 
 The AI's close-up follows what moves, so fewer passing cars are missed.

@@ -50,7 +50,7 @@ REMOVED_MAX = 50
 def left(camera_id: str, finds: list) -> list:
     """The finds, [kind, score, x1, y1, x2, y2], without those the user ignores on this camera."""
     items = IGNORED.get(camera_id)
-    if not items:
+    if not items or camera_id in anycam_zones.RESTING:       # 5.0.0-rc16: a camera that turns
         return finds
     return [f for f in finds if not any(i["kind"] == f[0] and iou(i["box"], f[2:6]) >= SHARE for i in items)]
 
@@ -146,6 +146,8 @@ async def api_ignored(request: web.Request) -> web.Response:
         asked = dict(request.rel_url.query)
     camera_id = _camera_of(asked)
     if request.method == "GET":
+        if "path" in asked and camera_id in anycam_zones.RESTING:
+            return web.json_response({"camera": camera_id, "share": SHARE, "items": []})    # the player hides nothing
         return _answer(camera_id)
     if camera_id is None:
         return web.json_response({"error": "This recording's camera is not in AnyCam any more."}, status=404)
@@ -167,6 +169,8 @@ async def api_ignored(request: web.Request) -> web.Response:
                       "rec": anycam_zones.rec_base(Path(str(asked.get("path") or "")).name)})
     if item is None:
         return web.json_response({"error": "Invalid request"}, status=400)
+    if "back" not in asked and camera_id in anycam_zones.RESTING:
+        return web.json_response({"error": "Ignore isn't used on a camera that turns."}, status=409)
     if len(items) >= MOST:
         return web.json_response({"error": f"{MOST} things are ignored on this camera already. Remove one first."},
                                  status=409)

@@ -878,60 +878,151 @@ async function syncMotion(redraw) {
 }
 setInterval(() => syncMotion(true), 3000);
 
-/* ── 4.7.0 (C39): each feed's light ─────────────────────────────────────────
- * Green: video arriving steadily. Yellow: gaps, reconnects or one stream
- * down in the last 10 minutes, or (Enhanced View) poor seconds on this
- * device. Red: no video now. Grey: AnyCam does not watch this feed. The
- * add-on judges it from go2rtc's counters, once a second, whether or not
- * anyone is looking; this page asks every 2 s. A tap shows why. */
-const FEED_POLL_MS = 2000;
-const FEED_DEVICE_POOR = 3;        // poor seconds in the last 15 on this device: yellow
-const FEED_LABEL = {green: 'Feed steady', yellow: 'Feed unsteady', red: 'No video', grey: 'Feed not watched'};
-const _feedState = {};             // camId -> {state, why}
+/* ── The connection light ───────────────────────────────────────────────────
+ * 5.0.0-rc16 (C53): the full connection from this device to the camera, nothing
+ * about video. Two parts, added up: this device to AnyCam (every 2 s the page
+ * sends a number over its own WebSocket and AnyCam sends it back), and AnyCam to
+ * the camera (AnyCam pings it every 2 s: anycam_link.py). Of each part the typical
+ * (median) time of the last 10 s counts. Green: under 50 ms in all, nothing lost.
+ * Yellow: 50 to 500 ms, or an answer on either part that had not come after 2 s.
+ * Red: over 500 ms, or no answer for 5 s on either part. A tap shows both times.
+ * A page in the background does not measure. */
+const CONN_PING_MS = 2000, CONN_WINDOW_MS = 10000, CONN_SLOW_MS = 50, CONN_BAD_MS = 500;
+const CONN_SILENT_MS = 5000, CONN_LOST_MS = 2000;
+const CONN_LABEL = {green: 'Connection good', yellow: 'Connection unsteady', red: 'Connection bad',
+                    grey: 'Connection not measured'};
+const _conn = {ws: null, opened: 0, n: 0, pings: [], since: null, answered: null};     // pings: {n, at, ms}
 
-function _feedLook(camId) {
-  const f = _feedState[camId] || {state: 'grey', why: 'Waiting for the add-on'};
-  let state = f.state, why = f.why;
-  const g = _go2rtc;
-  if (g && g.camId === camId && g.q && g.played && state === 'green') {
-    const poor = g.q.poor.slice(-QUALITY_WINDOW_S).reduce((a, b) => a + b, 0);
-    if (poor >= FEED_DEVICE_POOR) { state = 'yellow'; why = 'On this device: ' + _qualityWhy(g.q); }
+const _camLink = {};               // camId -> AnyCam's part: {ms, lost, of, silent}
+
+function connDevice(now) {           // this device's part, in the same form
+  const c = _conn;
+  if (c.since === null) return {};
+  const silent = now - (c.answered === null ? c.since : c.answered);
+  const pings = c.pings.filter(p => now - p.at <= CONN_WINDOW_MS && (p.ms !== null || now - p.at > CONN_LOST_MS));
+  const good = pings.filter(p => p.ms !== null).map(p => p.ms).sort((a, b) => a - b);
+  const mid = good.length >> 1;
+  return {ms: !good.length ? null : good.length % 2 ? good[mid] : (good[mid - 1] + good[mid]) / 2,
+          lost: pings.filter(p => p.ms === null || p.ms > CONN_LOST_MS).length, of: pings.length,
+          silent: silent >= CONN_SILENT_MS ? Math.round(silent / 1000) : 0};
+}
+function connLook(camId, now) {
+  const parts = [['This device to AnyCam', connDevice(now)], ['AnyCam to the camera', _camLink[camId] || {}]];
+  for (const [name, p] of parts)
+    if (p.silent) return {state: 'red', why: name + ': no answer for ' + p.silent + ' s'};
+  if (parts.some(([, p]) => p.ms === undefined || p.ms === null)) return {state: 'grey', why: 'Measuring'};
+  const shown = p => Math.max(1, Math.round(p.ms));
+  const [dev, cam] = parts.map(([, p]) => p), ms = dev.ms + cam.ms;
+  return {state: ms > CONN_BAD_MS ? 'red' : ms >= CONN_SLOW_MS || dev.lost || cam.lost ? 'yellow' : 'green',
+          why: (shown(dev) + shown(cam)) + ' ms in all. ' + parts.map(([name, p]) => name + ': ' + shown(p) + ' ms'
+             + (p.lost ? ' (' + p.lost + ' of the last ' + p.of + ' answers lost or late)' : '')).join('. ')};
+}
+function _connSend() {
+  const c = _conn, now = performance.now();
+  c.pings = c.pings.filter(p => now - p.at <= CONN_WINDOW_MS);
+  if (c.since === null) c.since = now;
+  const p = {n: String(++c.n), at: now, ms: null};
+  c.pings.push(p);
+  try { c.ws.send(p.n); } catch (e) {}
+}
+function _connDrop() {
+  const old = _conn.ws;
+  _conn.ws = null;
+  try { if (old) old.close(); } catch (e) {}
+}
+function _connOpen() {
+  const c = _conn;
+  let ws;
+  try { ws = new WebSocket(_wsURL('/api/link')); } catch (e) { return; }
+  c.ws = ws;
+  c.opened = performance.now();
+  ws.onopen = () => { if (c.ws === ws) _connSend(); };
+  ws.onmessage = e => {
+    const now = performance.now(), p = c.pings.find(x => x.n === e.data && x.ms === null);
+    if (c.ws !== ws || !p) return;
+    p.ms = now - p.at;
+    c.answered = now;
+    connPaint();
+  };
+  ws.onclose = () => { if (c.ws === ws) c.ws = null; };
+}
+function connTick() {
+  if (document.hidden) return;
+  const c = _conn, now = performance.now();
+  if (c.since === null) c.since = now;
+  // one that says nothing any more is opened again
+  if (c.ws && now - Math.max(c.opened, c.answered || 0) > 2 * CONN_SILENT_MS) _connDrop();
+  if (!c.ws) _connOpen();
+  else if (c.ws.readyState === 1) _connSend();
+  connPaint();
+}
+function connReset() {        // back from the background: what was measured before is old
+  _connDrop();
+  _conn.pings = [];
+  _conn.since = _conn.answered = null;
+  if (!document.hidden) connTick();
+}
+function connPaint() {
+  const now = performance.now();
+  document.querySelectorAll('[data-conn]').forEach(el => {
+    const f = connLook(el.dataset.conn || _focusCamId, now);          // Enhanced View's has no id of its own
+    el.className = el.className.replace(/\bfl-\w+/g, '').trim() + ' fl-' + f.state;
+    el.title = CONN_LABEL[f.state] + ': ' + f.why;
+    el.setAttribute('aria-label', CONN_LABEL[f.state]);
+  });
+}
+function connWhy(camId) {
+  const f = connLook(camId, performance.now());
+  showToast(CONN_LABEL[f.state] + ': ' + f.why, f.state === 'red');
+}
+setInterval(connTick, CONN_PING_MS);
+setTimeout(connTick, 0);
+document.addEventListener('visibilitychange', connReset);
+
+/* The dot beside the camera's name: setup problems first; then the connection. */
+function statusDotHTML(cam) {
+  const c = dotClass(cam);
+  if (c !== 'dot-ready') return '<div class="status-dot ' + c + '"></div>';
+  const f = connLook(cam.id, performance.now());
+  return '<div class="status-dot feed-dot fl-' + f.state + '" data-conn="' + esc(cam.id) + '" role="button"'
+       + ' aria-label="' + esc(CONN_LABEL[f.state]) + '" title="' + esc(CONN_LABEL[f.state] + ': ' + f.why) + '"'
+       + ' onclick="event.stopPropagation();connWhy(' + jsArg(cam.id) + ')"></div>';
+}
+
+/* ── The strip on the card (5.0.0-rc16) ─────────────────────────────────── */
+const FEED_POLL_MS = 2000;
+const _feedStrip = {};             // camId -> {text, why} or null
+/* The strip along the bottom of the card's picture: a stream that is stuck, or no sound. */
+function feedStripHTML(cam) {
+  const s = cam.status === 'ready' ? _feedStrip[cam.id] : null;
+  return '<button class="feed-strip" data-strip="' + esc(cam.id) + '"' + (s ? '' : ' style="display:none"')
+       + ' onclick="event.stopPropagation();feedStripWhy(' + jsArg(cam.id) + ')">' + (s ? esc('⚠ ' + s.text) : '') + '</button>';
+}
+function _stripPaint(el, camId) {
+  const s = _feedStrip[camId];
+  el.style.display = s ? '' : 'none';
+  el.textContent = s ? '⚠ ' + s.text : '';
+}
+function feedStripWhy(camId) {
+  const s = _feedStrip[camId];
+  if (s) showToast(s.text + '. ' + s.why);
+}
+function connFocusShow() {
+  connPaint();
+  for (const id of ['focus-feed-light', 'focus-feed-label']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = _focusCamId ? '' : 'none';
   }
-  return {state, why};
-}
-function feedLightHTML(cam) {
-  if (cam.status !== 'ready') return '';
-  const f = _feedLook(cam.id);
-  return '<span class="feed-light fl-' + f.state + '" data-feed="' + esc(cam.id) + '" role="img"'
-       + ' aria-label="' + esc(FEED_LABEL[f.state]) + '" title="' + esc(FEED_LABEL[f.state] + ': ' + f.why) + '"'
-       + ' onclick="event.stopPropagation();feedWhy(' + jsArg(cam.id) + ')"></span>';
-}
-function _feedPaint(el, camId) {
-  const f = _feedLook(camId);
-  el.className = el.className.replace(/\bfl-\w+/g, '').trim() + ' fl-' + f.state;
-  el.title = FEED_LABEL[f.state] + ': ' + f.why;
-  el.setAttribute('aria-label', FEED_LABEL[f.state]);
-}
-function feedWhy(camId) {
-  const f = _feedLook(camId);
-  showToast(FEED_LABEL[f.state] + ': ' + f.why, f.state === 'red');
-}
-function feedFocusWhy() { if (_focusCamId) feedWhy(_focusCamId); }
-function _feedFocusPaint() {
-  const el = document.getElementById('focus-feed-light');
-  if (!el) return;
-  el.style.display = _focusCamId ? '' : 'none';
-  if (_focusCamId) _feedPaint(el, _focusCamId);
 }
 async function syncFeed() {
   try {
     const all = await (await fetch(BASE + '/api/feed')).json();
-    Object.keys(all || {}).forEach(id => { _feedState[id] = all[id]; });
+    Object.keys(all || {}).forEach(id => { _feedStrip[id] = all[id].strip; _camLink[id] = all[id].link; });
   } catch (e) { return; }
-  document.querySelectorAll('.feed-light[data-feed]').forEach(el => {
-    try { _feedPaint(el, el.dataset.feed); } catch (e) {}
+  document.querySelectorAll('[data-strip]').forEach(el => {
+    try { _stripPaint(el, el.dataset.strip); } catch (e) {}
   });
-  _feedFocusPaint();
+  connFocusShow();
 }
 setInterval(syncFeed, FEED_POLL_MS);
 
@@ -995,6 +1086,7 @@ let _csTimer = null;
 async function openCamSettings(camId) {
   const cam = cameras.find(c => c.id === camId);
   _csCamId = camId;
+  _csTurnsFill({on: false});
   document.getElementById('cs-title').textContent = 'Settings: ' + (cam ? displayName(cam) : camId);
   document.getElementById('cs-error').textContent = '';
   csInfo(null);
@@ -1026,6 +1118,45 @@ async function _csLoad(fill) {
   if (camId !== _csCamId || !d || !d.settings) return;
   if (fill) _csFill(d);
   _csPeak(d);
+  _csTurnsLoad(camId);
+}
+
+/* 5.0.0-rc16: a camera that turns. Saved when it changes, like Ignored. */
+let _csTurns = false;
+let _csTurnsBusy = false;
+
+function _csTurnsFill(d) {
+  _csTurns = !!d.on;
+  document.getElementById('cs-turns').checked = _csTurns;
+  document.getElementById('cs-turns-note').textContent = d.note || '';
+  for (const id of ['cs-turns-z', 'cs-turns-i']) document.getElementById(id).style.display = _csTurns ? '' : 'none';
+  if (_csZones) _csLevelRow();
+}
+
+async function _csTurnsLoad(camId) {
+  try {
+    const r = await fetch(BASE + '/api/cameras/' + encodeURIComponent(camId) + '/ptz');
+    const d = await r.json();
+    if (r.ok && camId === _csCamId && !_csTurnsBusy) _csTurnsFill(d);
+  } catch (e) { /* the next poll asks again */ }
+}
+
+async function csTurnsSave() {
+  const camId = _csCamId, box = document.getElementById('cs-turns'), err = document.getElementById('cs-error');
+  if (!camId) return;
+  _csTurnsBusy = true;
+  err.textContent = '';
+  try {
+    const r = await fetch(BASE + '/api/cameras/' + encodeURIComponent(camId) + '/ptz',
+                          {method: 'POST', headers: {'Content-Type': 'application/json'},
+                           body: JSON.stringify({on: box.checked})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.status);
+    if (camId === _csCamId) _csTurnsFill(d);
+  } catch (e) {
+    if (camId === _csCamId) { box.checked = _csTurns; err.textContent = 'Not saved: ' + e.message; }
+  }
+  _csTurnsBusy = false;
 }
 
 function _csFill(d) {
@@ -1274,7 +1405,7 @@ function _csZonesFill(d, off) {
 
 // A camera is judged by zones once one of them is closed (anycam_zones.has_zones).
 function _csHasZones() {
-  return !!_csZones && _csZones.zones.some(z => z.closed);
+  return !_csTurns && !!_csZones && _csZones.zones.some(z => z.closed);
 }
 
 // 5.0.0-rc9 (C49): the camera's own sensitivity counts outside the zones; with
@@ -2627,7 +2758,7 @@ function _go2rtcUpdateInfo() {
     + ':</b> ' + res + ' · ' + fps + (g.codec ? ' · ' + esc(g.codec) : '') + how;
   infoEl.title = g.played ? 'Plays over ' + g.mode : '';
   if (g.played) _kfStart(g);          // 4.7.0 (C41)
-  _feedFocusPaint();                  // 4.7.0 (C39)
+  connFocusShow();                  // 4.7.0 (C39)
   _liveSoundButton();
   _qualityMenu();
 }
@@ -3389,7 +3520,7 @@ async function closeFocus() {
   _focusEngine = null;
   _liveAgainStop();         // 4.7.2 (B117)
   _go2rtcUnmount();         // no-op unless live view was playing
-  _feedFocusPaint();        // 4.7.0 (C39)
+  connFocusShow();        // 4.7.0 (C39)
   clearTimeout(_focusTimer);
   clearTimeout(_focus4kWarnTimer);
   _focusLeave();            // 4.7.4 (B118): not waited for
@@ -5358,12 +5489,12 @@ function cardHTML(cam) {
       + '</span>'
     : '';
 
-  return '<div class="feed-wrap">' + feedHTML(cam) + feedLightHTML(cam) + '</div>'   // 4.7.0 (C39)
+  return '<div class="feed-wrap">' + feedHTML(cam) + feedStripHTML(cam) + '</div>'   // 5.0.0-rc16 (C53)
     + '<div class="card-info">'
     // 3.1.0 (D3): drag here to move the card
     + '<span class="card-drag" title="Drag to move this card" aria-label="Move card"'
     + ' onpointerdown="cardDragStart(event,this)">⠿</span>'
-    + '<div class="status-dot ' + dotClass(cam) + '"></div>'
+    + statusDotHTML(cam)
     + '<span class="card-name" title="' + name + '"'
     + ' onclick="openRename(' + jsArg(cam.id) + ',' + jsArg(displayName(cam)) + ')">'
     + name + '</span>'

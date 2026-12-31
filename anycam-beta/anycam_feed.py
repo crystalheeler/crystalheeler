@@ -1,7 +1,7 @@
 """4.7.0 (C39, C40, C41): feed health, feed-lost alerts and the keyframe interval.
 
-CrystalHeeler, 2026-12-17: a red, yellow or green light in the upper right of
-every card and of Enhanced View; a Home Assistant notification when a feed
+CrystalHeeler, 2026-12-17: a red, yellow or green light on every card and in
+Enhanced View; a Home Assistant notification when a feed
 stays down longer than a set time (5 s to 24 h: one value in the add-on's
 Configuration tab, and a choice per camera in its cog menu); and Enhanced
 View shows "Detected Keyframe Interval: Every N seconds".
@@ -10,8 +10,11 @@ Pre-warm keeps each RTSP camera's main and card streams connected in go2rtc
 all the time (anycam_go2rtc, C26). Once a second this file reads go2rtc's
 /api/streams and compares each preloaded stream's bytes_recv with the last
 read: no new bytes means no video arrived in that second. Nothing new
-connects to a camera for this. A camera that is not preloaded (pre-warm
-off, no RTSP stream, no password yet) has no light (grey).
+connects to a camera for this.
+
+5.0.0-rc16 (C53): the light is about something else now, the connection between the
+viewer's device and the camera (anycam_link). What this file finds shows as a strip on
+the card: a stream that is stuck, or missing sound.
 
 The keyframe interval is measured on request (Enhanced View asks) by
 ffprobe reading go2rtc's copy of the stream that Enhanced View plays, again
@@ -21,7 +24,6 @@ This file imports anycam_go2rtc and anycam_motion; neither imports it back.
 anycam_ha imports it. ha_event comes through NEEDS.
 """
 import asyncio
-import collections
 import json
 import logging
 import re
@@ -33,6 +35,7 @@ from aiohttp import web
 
 from anycam_host import H
 import anycam_go2rtc
+import anycam_link                                  # 5.0.0-rc16 (C53)
 import anycam_motion
 import anycam_probe                                 # 4.7.0-rc6 (C43)
 
@@ -41,11 +44,10 @@ log = logging.getLogger("anycam")
 # Taken from camera_discovery.py at start-up (anycam_host.bind).
 NEEDS = ('CAMERAS', 'CFG_FEED_ALERT', 'CFG_FEED_PUSH', 'DATA_DIR', 'decrypt_creds', 'ha_event')
 
-# ── The light (C39) ──────────────────────────────────────────────────────────
+# ── Is there video (C39) ──────────────────────────────────────────────────────────
 CHECK_S = 1.0            # go2rtc's counters are read this often
-RED_AFTER_S = 5.0        # no new video on any of the camera's streams this long: red
-GAP_S = 3.0              # a stream without new video this long had a gap
-YELLOW_WINDOW_S = 600.0  # a gap or a reconnect in the last 10 minutes: yellow
+RED_AFTER_S = 5.0        # no new video on any of the camera's streams this long: down
+STUCK_S = 60.0           # 5.0.0-rc16: a stream that is down this long gets the strip on the card
 FIRST_CHECK_S = 15.0     # after go2rtc is ready, before the first read
 PAUSED_RECHECK_S = 60.0  # a down camera pre-warm let go is asked this often whether it answers
 
@@ -249,10 +251,11 @@ def feed_step(streams: dict, now: float, now_mono: float | None = None) -> None:
         if camera_id not in CAMERAS:
             _FEED.pop(camera_id, None)
     for camera_id in list(CAMERAS):
-        st = _FEED.setdefault(camera_id, {"streams": {}, "gaps": collections.deque(),
-                                          "reconnects": collections.deque(),
+        st = _FEED.setdefault(camera_id, {"streams": {},
                                           "down_since": None, "alerted": False,
-                                          "watched": False, "paused": ""})
+                                          "watched": False, "paused": "",
+                                          "rec": {"down": None, "no_sound": None}})
+        _watch_recording(camera_id, st, now)
         st["paused"] = _paused_why(camera_id, now_mono)
         names = by_cam.get(camera_id, [])
         st["watched"] = bool(names)
@@ -270,24 +273,14 @@ def feed_step(streams: dict, now: float, now_mono: float | None = None) -> None:
                 continue
             ids, b = got
             if ss["ids"] and ids and ids != ss["ids"] or b < ss["bytes"]:
-                st["reconnects"].append(now)            # go2rtc dialed the camera again
-                ss["ids"], ss["bytes"] = ids, b
+                ss["ids"], ss["bytes"] = ids, b         # go2rtc dialed the camera again
                 continue
             ss["ids"] = ids or ss["ids"]
             if b > ss["bytes"]:
-                idle = now - ss["last"]
-                if idle >= GAP_S:
-                    st["gaps"].append((now, idle))
                 ss["bytes"], ss["last"] = b, now
                 if st["down_since"] is not None:
                     st["came_back"] = (st["down_since"], now)
-                    st["gaps"].append((now, now - st["down_since"]))   # yellow for 10 minutes
                     st["down_since"] = None
-        for q in (st["reconnects"],):
-            while q and now - q[0] > YELLOW_WINDOW_S:
-                q.popleft()
-        while st["gaps"] and now - st["gaps"][0][0] > YELLOW_WINDOW_S:
-            st["gaps"].popleft()
         if st["streams"] and st["down_since"] is None:
             newest = max(s["last"] for s in st["streams"].values())
             if now - newest >= RED_AFTER_S:
@@ -296,35 +289,64 @@ def feed_step(streams: dict, now: float, now_mono: float | None = None) -> None:
             st["down_since"] = now
 
 
-def feed_light(camera_id: str, now: float | None = None) -> dict:
-    """{"state": green|yellow|red|grey, "why": text} for one camera."""
+def _watch_recording(camera_id: str, st: dict, now: float) -> None:
+    """5.0.0-rc16 (C53): the full-quality stream an armed camera records from has its
+    own reader, outside go2rtc. Note since when it is down, and since when its sound
+    is missing."""
+    ms = anycam_motion._MOTION.get(camera_id) or {}
+    if not anycam_motion._motion_armed(camera_id) or not ms.get("buf_task"):
+        st["rec"] = {"down": None, "no_sound": None}
+        return
+    rec = st["rec"]
+    if not ms.get("buffer_live"):
+        rec["down"] = rec["down"] or now
+        return
+    if ms.get("sound") == "off":
+        rec["no_sound"] = rec["no_sound"] or rec["down"] or now
+    else:
+        rec["no_sound"] = None
+    rec["down"] = None
+
+
+# ── The strip on the card (5.0.0-rc16, C53) ──────────────────────────────────
+def _since(t: float, now: float) -> str:
+    """3:21 PM, with the date when that was not today."""
+    lt = time.localtime(t)
+    text = time.strftime("%I:%M %p", lt).lstrip("0")
+    return text if lt[:3] == time.localtime(now)[:3] else time.strftime("%b ", lt) + f"{lt.tm_mday}, {text}"
+
+
+def feed_strip(camera_id: str, now: float | None = None) -> dict | None:
+    """{"text", "why"} while a stream has failed to restart for a minute, or while the
+    sound of a camera that has had real sound is missing; else None."""
     now = time.time() if now is None else now
     st = _FEED.get(camera_id)
-    if not st or (not st["watched"] and not st["paused"] and st["down_since"] is None):
-        why = ("AnyCam does not watch this feed: pre-warm is off in the Configuration tab"
-               if not getattr(anycam_go2rtc, "CFG_PREWARM", True)
-               else "AnyCam does not watch this feed (no RTSP stream in go2rtc yet)")
-        return {"state": "grey", "why": why}
-    if st["down_since"] is not None:
-        why = f"No video for {duration_text(now - st['down_since'])}"
-        if st["paused"]:
-            why += f": {st['paused']}"
-        elif not st["watched"]:
-            why += "; reconnecting"
-        return {"state": "red", "why": why}
-    idle = [now - s["last"] for s in st["streams"].values()]
-    probs = []
-    if idle and max(idle) >= RED_AFTER_S:
-        probs.append("one of its streams has no video")
-    if st["gaps"]:
-        longest = max(g[1] for g in st["gaps"])
-        probs.append(f"{len(st['gaps'])} gap(s) in the video in the last 10 min, "
-                     f"the longest {duration_text(longest)}")
-    if st["reconnects"]:
-        probs.append(f"{len(st['reconnects'])} reconnect(s) in the last 10 min")
-    if probs:
-        return {"state": "yellow", "why": "; ".join(probs).capitalize()}
-    return {"state": "green", "why": "Video arriving steadily; no gaps or reconnects in the last 10 min"}
+    if not st:
+        return None
+    rec = st["rec"]
+    if st["down_since"] is not None and now - st["down_since"] >= STUCK_S:
+        return {"text": f"No video since {_since(st['down_since'], now)}",
+                "why": "None of the camera's live streams sends video"
+                       + (f": {st['paused']}" if st["paused"] else ". AnyCam keeps trying")
+                       + ". The card and Enhanced View may show no picture, and movement may be missed."}
+    if rec["down"] and now - rec["down"] >= STUCK_S:
+        return {"text": f"Full-quality stream stuck since {_since(rec['down'], now)}",
+                "why": "The stream AnyCam records from does not start again. AnyCam keeps trying. "
+                       "Until then recordings lack the seconds before the movement, and some may fail."}
+    stuck = {n: s["last"] for n, s in st["streams"].items() if now - s["last"] >= STUCK_S}
+    if stuck and st["down_since"] is None:
+        names = list(anycam_go2rtc._prewarm_sources(camera_id, CAMERAS.get(camera_id)))
+        main = bool(names) and names[0] in stuck
+        return {"text": f"{'Full-quality stream' if main else 'Small stream'} stuck since "
+                        f"{_since(stuck[names[0]] if main else min(stuck.values()), now)}",
+                "why": "AnyCam keeps trying to start it again. Until then "
+                       + ("Enhanced View may show no picture in full quality."
+                          if main else "the card may show no live picture, and movement may be missed.")}
+    if rec["no_sound"] and not rec["down"] and camera_id in anycam_motion.REAL_SOUND:
+        return {"text": f"No sound from the camera since {_since(rec['no_sound'], now)}",
+                "why": "The camera announces sound but sends none. Recordings have video without sound. "
+                       "AnyCam looks for the sound every 10 minutes."}
+    return None
 
 
 # ── Alerts ───────────────────────────────────────────────────────────────────
@@ -635,9 +657,11 @@ def kf_status(name: str) -> dict:
 
 # ── The page's API ───────────────────────────────────────────────────────────
 async def api_feed_all(request: web.Request) -> web.Response:
-    """GET /api/feed: every camera's light."""
+    """GET /api/feed: the strip on each camera's card, and AnyCam's connection to the camera."""
     now = time.time()
-    return web.json_response({cid: feed_light(cid, now) for cid in list(CAMERAS)})
+    return web.json_response({cid: {"strip": feed_strip(cid, now),
+                                    "link": anycam_link.link(cam.get("ip") or "", now)}
+                              for cid, cam in list(CAMERAS.items())})
 
 
 def _choices() -> list[dict]:

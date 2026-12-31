@@ -30,6 +30,9 @@ _KIND = "(?:animal|carried|electronics|person|sports|vehicle)"
 RAW_FOLDER = "Raw detections"     # 5.0.0-rc8 (C48): in a camera folder: what the AI turned down
 REC_LABEL_TAIL = rf"-({_KIND}(?:,{_KIND})*)"
 _MASKS: dict[tuple, list] = {}   # (camera_id, grid) -> [(zone, cells)], built once
+# 5.0.0-rc16: cameras that turn. A zone belongs to a place in the picture, so theirs
+# are kept but not used, and neither is what is ignored there (anycam_ignore.py).
+RESTING: set[str] = set()
 
 
 def zone_cfg(camera_id: str) -> dict:
@@ -40,7 +43,7 @@ def zone_cfg(camera_id: str) -> dict:
 
 def has_zones(camera_id: str) -> bool:
     """True when the camera has at least one closed zone: it is judged by zones."""
-    return any(z.get("closed") for z in zone_cfg(camera_id)["zones"])
+    return camera_id not in RESTING and any(z.get("closed") for z in zone_cfg(camera_id)["zones"])
 
 
 def zones_only(camera_id: str) -> bool:
@@ -53,6 +56,16 @@ def set_zones(camera_id: str, cfg: dict | None) -> None:
         ZONES[camera_id] = cfg
     else:
         ZONES.pop(camera_id, None)
+    _forget_masks(camera_id)
+
+
+def set_resting(camera_id: str, rests: bool) -> None:
+    """5.0.0-rc16: the camera's zones and ignored things do not count while it rests."""
+    (RESTING.add if rests else RESTING.discard)(camera_id)
+    _forget_masks(camera_id)
+
+
+def _forget_masks(camera_id: str) -> None:
     for key in [k for k in _MASKS if k[0] == camera_id]:
         del _MASKS[key]
 
@@ -158,7 +171,7 @@ def masks(camera_id: str, grid: tuple) -> list[tuple[dict, list[int]]]:
     key = (camera_id, tuple(grid))
     if key not in _MASKS:
         _MASKS[key] = [(z, polygon_cells(z["points"], grid))
-                       for z in zone_cfg(camera_id)["zones"] if z.get("closed")]
+                       for z in zone_cfg(camera_id)["zones"] if z.get("closed") and camera_id not in RESTING]
     return _MASKS[key]
 
 

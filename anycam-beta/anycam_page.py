@@ -243,15 +243,22 @@ header h1{{font-size:1rem;font-weight:700;display:flex;align-items:center;gap:8p
 .camera-card.card-rec{{border-color:var(--red);animation:recpulse 1.6s ease-in-out infinite}}
 #focus-overlay.card-rec{{box-shadow:inset 0 0 0 3px var(--red)}}
 @media (prefers-reduced-motion:reduce){{.camera-card.card-rec{{animation:none;box-shadow:0 0 0 2px var(--red)}}}}
-/* 4.7.0 (C39): each feed's light, upper right of the picture; a tap tells why */
+/* 5.0.0-rc16 (C53): the connection light, on the card's dot and in Enhanced View; a tap tells why */
 .feed-light{{position:absolute;top:7px;right:7px;width:13px;height:13px;border-radius:50%;z-index:4;cursor:pointer;background:#777;border:1.5px solid rgba(0,0,0,.65);box-shadow:0 0 4px rgba(0,0,0,.9)}}
 .feed-light::after{{content:'';position:absolute;inset:-9px}}
-.feed-light.fl-green{{background:#43a047}}
-.feed-light.fl-yellow{{background:#f5b942}}
-.feed-light.fl-red{{background:#e53935;animation:pulse 1.2s ease-in-out infinite}}
-.feed-light.fl-grey{{background:#777;opacity:.7}}
+.fl-green{{background:#43a047}}
+.fl-yellow{{background:#f5b942}}
+.fl-red{{background:#e53935;animation:pulse 1.2s ease-in-out infinite}}
+.fl-grey{{background:#777;opacity:.7}}
+.feed-dot{{position:relative;cursor:pointer}}
+.feed-dot::after{{content:'';position:absolute;inset:-7px}}
+.feed-dot.fl-green{{box-shadow:0 0 5px #43a047}}
+.feed-dot.fl-yellow{{box-shadow:0 0 5px #f5b942}}
+.feed-dot.fl-red{{box-shadow:0 0 5px #e53935}}
+.feed-strip{{position:absolute;left:0;right:0;bottom:0;z-index:4;border:none;background:#f5b942;color:#1a1400;font:inherit;font-size:.72rem;font-weight:600;line-height:1.3;padding:4px 8px;text-align:left;cursor:pointer}}
+#focus-feed-label{{position:absolute;top:13px;top:calc(13px + env(safe-area-inset-top));right:82px;z-index:9002;color:#ddd;font-size:.8rem;line-height:19px;white-space:nowrap;cursor:pointer}}
 #focus-feed-light{{top:15px;top:calc(15px + env(safe-area-inset-top));right:58px;width:15px;height:15px;z-index:9002}}
-@media (prefers-reduced-motion:reduce){{.feed-light.fl-red{{animation:none}}}}
+@media (prefers-reduced-motion:reduce){{.fl-red{{animation:none}}}}
 /* 4.7.0 (C41): the keyframe interval, in Enhanced View's bar */
 #focus-kf{{font-size:.74rem;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}}
 /* 4.1.2 (C35): this device's live mode, in Enhanced View's bar */
@@ -738,7 +745,9 @@ header h1{{cursor:pointer}}
       <div class="cog-b">
         <div class="cog-help" id="cs-h-m" style="display:none"><span id="cs-engine-help"></span> At night (infrared)
           the sensitivity is raised by <span id="cs-boost">15</span>. When detection is reduced, the camera is judged
-          from still pictures, about one a second, and small or quick movements can be missed.</div>
+          from still pictures, about one a second, and small or quick movements can be missed. With "This camera
+          turns", detection pauses while the camera moves and starts again about a second after it. Zones and Ignored
+          are not used then. It is saved at once.</div>
         <div class="cs-degraded" id="cs-degraded" style="display:none">Detection is reduced: the live stream is not reaching the motion detector.</div>
         <div class="cs-night-note" id="cs-night-note" style="display:none"></div>
         <div class="cog-r two"><label for="cs-engine">Motion engine</label>
@@ -750,6 +759,8 @@ header h1{{cursor:pointer}}
             <div class="cog-track"><div class="cs-peak-mark" id="cs-peak-mark" style="display:none"></div></div>
           </div><span class="cs-val" id="cs-level-val">63</span></div>
         <div class="cs-peak" id="cs-peak"></div>
+        <label class="cs-check"><input type="checkbox" id="cs-turns" onchange="csTurnsSave()"> This camera turns (PTZ)</label>
+        <div class="cs-help" id="cs-turns-note"></div>
       </div>
     </section>
     <section class="cog-sec">
@@ -758,6 +769,7 @@ header h1{{cursor:pointer}}
       <div class="cog-b">
         <div class="cog-help" id="cs-h-z" style="display:none">A zone watches one part of the picture with its own
           sensitivity. At 0 the zone is off. With "Detection in zones only", nothing outside the zones records.</div>
+        <div class="cs-help" id="cs-turns-z" style="display:none">Not used while "This camera turns" is on.</div>
         <div id="cs-zones"></div>
         <div class="cs-peak" id="cs-zone-peaks"></div>
         <label class="cs-check cog-lk" id="cs-zones-only-row" style="display:none"><input type="checkbox" id="cs-zones-only" onchange="csZonesOnly()"> Detection in zones only</label>
@@ -771,6 +783,7 @@ header h1{{cursor:pointer}}
         <div class="cog-help" id="cs-h-i" style="display:none">What you chose to ignore in a recording. That type, at about
           that size and in that spot, doesn't count on this camera. A real person there can be ignored too. Remove
           works at once.</div>
+        <div class="cs-help" id="cs-turns-i" style="display:none">Not used while "This camera turns" is on.</div>
         <div id="cs-ign-pic" style="display:none"></div>
         <div id="cs-ign"></div>
       </div>
@@ -796,9 +809,7 @@ header h1{{cursor:pointer}}
       <div class="cog-b">
         <div class="cog-help" id="cs-h-f" style="display:none">A Home Assistant notification when this camera sends no
           video for this long, and another when the video is back. A time chosen here counts until the one in the
-          Configuration tab is changed. The light in the upper right of the picture shows the feed now: green steady,
-          yellow gaps or reconnects in the last 10 minutes, red no video, grey not watched (pre-warm off, or not an
-          RTSP camera). <span id="cs-feed-notify"></span></div>
+          Configuration tab is changed. It goes by the video, not by the connection light. <span id="cs-feed-notify"></span></div>
         <div class="cog-r two wide"><label for="cs-feed">No video for</label><select id="cs-feed" onchange="csFeedSave()"></select></div>
       </div>
     </section>
@@ -1071,8 +1082,9 @@ header h1{{cursor:pointer}}
 <!-- ── Focus / full-screen enhanced view overlay ──────────────────────────── -->
 <div id="focus-overlay" style="display:none">
   <button id="focus-close" onclick="closeFocus()" title="Exit enhanced view (Esc)">&#x2715;</button>
-  <span id="focus-feed-light" class="feed-light fl-grey" style="display:none" role="img" aria-label="Feed"
-        onclick="feedFocusWhy()"></span>
+  <span id="focus-feed-label" style="display:none" onclick="connWhy(_focusCamId)">Connection stability</span>
+  <span id="focus-feed-light" data-conn class="feed-light fl-grey" style="display:none" role="img" aria-label="Connection"
+        onclick="connWhy(_focusCamId)"></span>
   <div id="focus-warning" style="display:none">
     <span id="focus-warn-text"></span>
     <button onclick="document.getElementById('focus-warning').style.display='none'">OK</button>

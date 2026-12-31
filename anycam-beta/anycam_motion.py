@@ -37,6 +37,7 @@ import anycam_zones                                                 # 3.4.0 (C17
 import anycam_backup                                                # 3.8.3 (C27)
 import anycam_objects                                               # 4.0.0 (C32)
 import anycam_ignore                                                # 5.0.0 (C52)
+import anycam_ptz                                                   # 5.0.0-rc16: cameras that turn
 
 log = logging.getLogger("anycam")
 
@@ -105,6 +106,10 @@ def _motion_on_frame(camera_id: str, frame: bytes) -> None:
         _motion_tick(camera_id, ms, now_m)
         return
     ms["snap_cmp_t"] = now_m
+    if anycam_ptz.is_on(camera_id):           # 5.0.0-rc16: does this picture show that the camera turned?
+        anycam_ptz.snapshot(camera_id, now_m, frame)
+        if _motion_turning(camera_id, ms, now_m):
+            return
     if ai_ready() and _motion_detect_source(CAMERAS.get(camera_id) or {}) is None:
         ai_snapshot(camera_id, frame)          # 5.0.0-rc9 (C48): the once-a-second look
     chroma = _motion_jpeg_chroma(frame)
@@ -136,6 +141,8 @@ def _motion_feed(camera_id: str, thumb: tuple[bytes, float, float], now_m: float
     if not (ms and ms["enabled"]):
         return
     live = stream_t is not None
+    if _motion_turning(camera_id, ms, now_m):       # 5.0.0-rc16
+        return
     if live and ai_awake(camera_id):       # 5.0.0 (C48): the AI watches; this engine rests
         _motion_tick(camera_id, ms, now_m)
         return
@@ -179,6 +186,22 @@ def _motion_feed(camera_id: str, thumb: tuple[bytes, float, float], now_m: float
         _motion_hold_check(camera_id, ms, t, now_m, moved)
     if not moved:
         _motion_tick(camera_id, ms, now_m)
+
+
+def _motion_turning(camera_id: str, ms: dict, now_m: float) -> bool:
+    """5.0.0-rc16: while the camera turns nothing is judged, and what was seen before it is another view."""
+    if not anycam_ptz.is_on(camera_id) or not anycam_ptz.turning(camera_id, now_m):
+        return False
+    if ms.get("refs") or ms.get("hold") or ms.get("snap_hist"):
+        at = ms.get("snap_cmp_t", 0.0)
+        _motion_reset_prev(camera_id)
+        ms["snap_cmp_t"] = at
+    # a recording of something that counts goes on through the turn
+    event = ms.get("ai_event")
+    if ms["recording"] and (event is None or event["seen"]) and anycam_ptz.keeps_recording(camera_id, now_m):
+        ms["last_motion"] = now_m
+    _motion_tick(camera_id, ms, now_m)
+    return True
 
 
 def _motion_begin(camera_id: str, by_ai: bool = False) -> None:
@@ -1599,6 +1622,24 @@ MOTION_BUF_RETRY_MAX_S = 60.0
 TS_PACKET = 188
 TS_VIDEO_PID = 0x100            # -mpegts_start_pid in _motion_buffer
 TS_PMT_PID = 0x1000             # ffmpeg's default PMT PID
+# 5.0.0-rc16 (C53): cameras whose sound was more than digital silence at some time.
+# Some recorders announce a sound track that only ever holds silence; the card must not
+# miss sound there. ffmpeg makes silence into AAC frames of 11 to 30 bytes, real sound,
+# however quiet, into about 400 (measured 2026-12-30).
+REAL_SOUND: set[str] = set()    # kept in motion.json
+SOUND_FRAME = 107               # a frame over this many bytes, its header included, is real sound
+SOUND_FRAMES = 10               # so many in a row, about 4 s
+
+
+def _sound_frame(pkt: memoryview) -> int:
+    """The size of the first AAC frame in a packet that begins a piece of sound; 0 without one."""
+    at = 4 + (1 + pkt[4] if pkt[3] & 0x20 else 0)
+    if at + 9 > TS_PACKET or bytes(pkt[at:at + 3]) != b"\0\0\1":
+        return 0
+    at += 9 + pkt[at + 8]
+    if at + 6 > TS_PACKET or pkt[at] != 0xFF or pkt[at + 1] & 0xF0 != 0xF0:
+        return 0
+    return (pkt[at + 3] & 3) << 11 | pkt[at + 4] << 3 | pkt[at + 5] >> 5
 
 
 class _TsBuffer:
@@ -1615,6 +1656,7 @@ class _TsBuffer:
         self.gops: collections.deque = collections.deque()   # [start time, bytearray]
         self.psi: dict[int, bytes] = {}                       # latest PAT and PMT
         self.now = 0.0                                        # time of the last feed
+        self.sounds = 0                                       # frames of real sound in a row
 
     def feed(self, data: bytes, now: float) -> bytes:
         """Add stream bytes; return the complete packets among them."""
@@ -1633,6 +1675,8 @@ class _TsBuffer:
             elif (pid == TS_VIDEO_PID and pkt[1] & 0x40 and pkt[3] & 0x20
                     and pkt[4] > 0 and pkt[5] & 0x40):
                 self.gops.append([now, bytearray()])
+            elif pid == TS_VIDEO_PID + 1 and pkt[1] & 0x40:
+                self.sounds = self.sounds + 1 if _sound_frame(pkt) > SOUND_FRAME else 0
             if self.gops:
                 self.gops[-1][1] += pkt
         self.now = now
@@ -1838,6 +1882,56 @@ async def _buffer_retry_wait(ms: dict, delay: float) -> None:
         await asyncio.sleep(min(1.0, left))
 
 
+# ── A camera that announces sound but sends none ─────────────────────────────
+# CrystalHeeler, 2026-12-30: after a dropout the Lorex DVR announced one channel's
+# sound, but none arrived. The buffer's ffmpeg writes nothing, the video included,
+# until it has the first sound, so it was started again every 40 s for hours, and
+# every recording lacked the seconds before the motion. go2rtc's copy was damaged
+# too. So: after one start without any data, go on without sound, straight from the
+# camera, and look for the sound again every SOUND_CHECK_S.
+# ms["sound"]: None = as usual; "direct" = with sound, straight from the camera;
+# "off" = without sound, straight from the camera.
+SOUND_CHECK_S = 600.0           # between two looks for the sound
+SOUND_WAIT_S = 10.0             # it must arrive within this time
+
+
+async def _record_input(camera_id: str, url: str, sound: str | None) -> str | None:
+    """Where the recording stream is read: go2rtc's copy, or the camera itself."""
+    return url if sound else await _go2rtc_relay(camera_id, url)     # 3.3.0 (C4)
+
+
+async def _sound_arrives(src: str) -> bool:
+    """Open the stream for a moment: does the sound it announces arrive?"""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-loglevel", "quiet",
+            "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", src,
+            "-map", "0:a:0", "-f", "s16le", "pipe:1",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return False
+    try:
+        return bool(await asyncio.wait_for(proc.stdout.read(1), timeout=SOUND_WAIT_S))
+    except asyncio.TimeoutError:
+        return False
+    finally:
+        await _stop_proc(proc, exited_grace=0)
+
+
+async def _sound_back(camera_id: str, url: str, now: str) -> str | None:
+    """Wait until the sound arrives again; return how to read the stream from then on."""
+    while True:
+        await asyncio.sleep(SOUND_CHECK_S)
+        relay = await _go2rtc_relay(camera_id, url)
+        if relay != url and await _sound_arrives(relay):
+            return None
+        if now == "off" or relay == url:
+            await _motion_throttle(CAMERAS.get(camera_id) or {})
+            if await _sound_arrives(url):
+                return None if relay == url else "direct"
+
+
 async def _motion_buffer(camera_id: str, url: str) -> None:
     """Hold the main stream's last few seconds; feed an active recording."""
     ms = _motion_state(camera_id)
@@ -1846,13 +1940,14 @@ async def _motion_buffer(camera_id: str, url: str) -> None:
         await _motion_throttle(CAMERAS.get(camera_id) or {})
         proc = None
         buf = _TsBuffer()
-        src = await _go2rtc_relay(camera_id, url)     # 3.3.0 (C4)
+        sound, silent, look = ms.get("sound"), False, None
+        src = await _record_input(camera_id, url, sound)
         try:
             proc = await asyncio.create_subprocess_exec(
                 "ffmpeg", "-nostdin", "-loglevel", "error",
                 "-rtsp_transport", "tcp", "-timeout", "8000000",
                 "-fflags", "+genpts", "-i", src,
-                "-map", "0:v:0", "-map", "0:a:0?",
+                "-map", "0:v:0", *([] if sound == "off" else ["-map", "0:a:0?"]),
                 # Video copied unchanged. Audio to AAC: DVRs often send G.711,
                 # which neither MPEG-TS nor MP4 can carry.
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "64k",
@@ -1861,12 +1956,27 @@ async def _motion_buffer(camera_id: str, url: str) -> None:
                 stderr=asyncio.subprocess.PIPE)
             err_t = asyncio.create_task(_drain_stderr(proc, f"BUF:{camera_id}"))
             ms["tsbuf"] = buf
+            if sound:
+                look = asyncio.create_task(_sound_back(camera_id, url, sound))
+            started = False
             try:
                 while _motion_armed(camera_id):
-                    data = await asyncio.wait_for(proc.stdout.read(65536), timeout=30)
+                    if look is not None and look.done() and not ms["recording"]:
+                        break
+                    try:
+                        data = await asyncio.wait_for(proc.stdout.read(65536), timeout=30)
+                    except asyncio.TimeoutError:
+                        silent = not started and sound != "off"
+                        raise
                     if not data:
                         break
+                    started = True
                     pkts = buf.feed(data, time.monotonic())
+                    if buf.sounds >= SOUND_FRAMES and camera_id not in REAL_SOUND:
+                        REAL_SOUND.add(camera_id)
+                        log.info(f"Motion [{camera_id}]: the camera sends real sound; its card says so "
+                                 f"when that goes missing")
+                        await asyncio.to_thread(_motion_save)
                     if not ms.get("buffer_live") and buf.gops:
                         ms["buffer_live"] = True
                         if fails:
@@ -1884,11 +1994,28 @@ async def _motion_buffer(camera_id: str, url: str) -> None:
         except OSError as ex:
             log.warning(f"Motion [{camera_id}]: could not start buffer ffmpeg: {ex}")
         finally:
+            if look is not None and not look.done():
+                look.cancel()
             _go2rtc_relay_result(camera_id, src, bool(buf.gops))
             ms["buffer_live"] = False
             ms["tsbuf"] = None
             if proc is not None:
                 await _stop_proc(proc, exited_grace=0.5)
+        if look is not None and look.done() and not look.cancelled():
+            if look.exception() is None:
+                ms["sound"] = look.result()
+                log.info(f"Motion [{camera_id}]: the camera's sound arrives again"
+                         f"{', straight from the camera' if ms['sound'] else ''}: recordings have sound")
+                continue
+            log.warning(f"Motion [{camera_id}]: could not look for the sound: {look.exception()!r}")
+        if silent:
+            ms["sound"] = "off"
+            log.warning(f"Motion [{camera_id}]: no data in 30 s, most likely because the camera "
+                        f"announces sound but sends none: going on without sound, straight from the "
+                        f"camera. AnyCam looks for the sound again every {SOUND_CHECK_S / 60:.0f} min")
+            continue
+        if sound and not buf.gops:
+            ms["sound"] = None                  # that was not it: the next start is as usual
         if _motion_armed(camera_id):
             fails += 1
             if fails == 1:
@@ -2472,6 +2599,12 @@ def _motion_load() -> None:
     for camera_id, raw in (ignored.items() if isinstance(ignored, dict) else []):
         if camera_id in CAMERAS:
             anycam_ignore.set_items(camera_id, raw)
+    turns = stored.get("turns", [])                                  # 5.0.0-rc16
+    for camera_id in turns if isinstance(turns, list) else []:
+        if camera_id in CAMERAS:
+            anycam_ptz.set_on(camera_id, True)
+    sound = stored.get("sound", [])                                  # 5.0.0-rc16
+    REAL_SOUND.update(c for c in (sound if isinstance(sound, list) else []) if c in CAMERAS)
     anycam_zones.REC_ZONES.update(_rec_zones_read())
     if CFG_MOTION_GLOBAL:
         log.info("Motion: global recording settings are on — they apply to "
@@ -2483,7 +2616,8 @@ def _motion_save() -> None:
     DATA_DIR.mkdir(exist_ok=True)
     write_store(MOTION_FILE, json.dumps({"armed": armed, "cameras": _MOTION_CFG,
                                          "zones": anycam_zones.ZONES,
-                                         "ignored": anycam_ignore.IGNORED}))
+                                         "ignored": anycam_ignore.IGNORED,
+                                         "turns": sorted(anycam_ptz.TURNS), "sound": sorted(REAL_SOUND)}))
     # 3.8.3 (C27): and a copy under the recordings folder, which a reinstall keeps
     try:
         path = anycam_backup.write_copy(_settings_copy_dir(), _settings_entries(), CURRENT_VERSION)
@@ -2508,7 +2642,8 @@ def _settings_entry(camera_id: str, cam: dict) -> dict | None:
     zones = anycam_zones.ZONES.get(camera_id)
     armed = bool((_MOTION.get(camera_id) or {}).get("enabled"))
     ignored = anycam_ignore.for_copy(camera_id)
-    if not (custom or zones or armed or ignored):
+    turns = anycam_ptz.is_on(camera_id)                                 # 5.0.0-rc16
+    if not (custom or zones or armed or ignored or turns):
         return None
     return {"key": _card_key(cam), "id": camera_id,
             "mac": anycam_backup.normal_mac(cam.get("mac_addr")),
@@ -2516,7 +2651,7 @@ def _settings_entry(camera_id: str, cam: dict) -> dict | None:
             "brand": cam.get("manufacturer") or "",
             "width": cam.get("stream_width"), "height": cam.get("stream_height"),
             "settings": custom, "zones": anycam_zones.zone_cfg(camera_id) if zones else None,
-            "armed": armed, **({"ignored": ignored} if ignored else {})}
+            "armed": armed, "turns": turns, **({"ignored": ignored} if ignored else {})}
 
 
 def _settings_entries() -> list[dict]:
@@ -2586,6 +2721,8 @@ async def _restore_apply(camera_id: str, entry: dict) -> list[str]:
         anycam_zones.set_zones(camera_id, zclean or None)
     if "ignored" in entry:                    # an older copy says nothing about it
         anycam_ignore.set_items(camera_id, entry["ignored"])
+    if isinstance(entry.get("turns"), bool):  # 5.0.0-rc16; the same
+        anycam_ptz.set_on(camera_id, entry["turns"])
     ms = _motion_state(camera_id)
     want = bool(entry.get("armed"))
     if ms["enabled"] and not want:
@@ -2968,12 +3105,13 @@ async def _start_recording(camera_id: str, camera: dict, url: str) -> None:
              f"recording stream is not running yet; a new file every "
              f"{file_s} s while motion continues)")
     try:
-        src = await _go2rtc_relay(camera_id, url)     # 3.3.0 (C4)
+        src = await _record_input(camera_id, url, ms.get("sound"))
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-nostdin", "-loglevel", "warning",
             "-rtsp_transport", "tcp", "-timeout", "8000000",
             "-fflags", "+genpts",   # 2.6.6: Lorex packets arrive without timestamps
             "-i", src,
+            *(["-map", "0:v:0"] if ms.get("sound") == "off" else []),
             "-c", "copy",   # stream-copy: no decode/encode — nearly zero CPU
             *tag, *seg_args(1),
             stdin=asyncio.subprocess.DEVNULL,
