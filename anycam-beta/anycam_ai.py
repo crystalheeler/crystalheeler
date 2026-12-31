@@ -255,6 +255,11 @@ def small_motion(camera_id: str, now: float, frame: bytes) -> tuple[list, list] 
         return None
     if now < st["rest"]:
         return None
+    if groups and anycam_ptz.is_on(camera_id):            # 5.0.0-rc17: on-screen text is not movement
+        rest = [(g, anycam_ptz.without_text(camera_id, set(g[3]))) for g in groups]
+        groups = [g if len(left) == len(g[3]) else
+                  (len(left), sum(i % w for i in left) / len(left), sum(i // w for i in left) / len(left), sorted(left))
+                  for g, left in rest if len(left) >= SMALL_MIN]
     cells = watched_cells(camera_id) if groups else None
     gw, gh = anycam_zones.ZONE_GRID
     boost, levels = anycam_motion._motion_boost(camera_id), {}

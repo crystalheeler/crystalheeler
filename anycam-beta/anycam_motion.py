@@ -171,6 +171,8 @@ def _motion_feed(camera_id: str, thumb: tuple[bytes, float, float], now_m: float
         moved = _motion_slow_look(camera_id, ms, thumb, t)
         if moved and ms["recording"]:
             _motion_note_rec_zones(ms, [ms.get("judge_zone")])      # 3.9.0 (C31)
+    if moved and live and anycam_ptz.is_on(camera_id) and anycam_ptz.only_text(camera_id):
+        moved = False                      # 5.0.0-rc17: the name of the view came or went, or the clock went on
     if moved and live and ai_motion(camera_id, ms, now_m):
         _motion_tick(camera_id, ms, now_m)      # 5.0.0 (C48): woken; it decides about the recording
         return

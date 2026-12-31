@@ -18,6 +18,9 @@ protocol (ISAPI). A refused login is not tried again until the login or the swit
 changes or AnyCam starts again: cameras lock out who keeps trying. A camera that
 allows few connections (the Hipcam family) is not asked; its picture is watched.
 
+5.0.0-rc17: such a camera writes the name of the view into its picture after a turn, and
+a clock. Letters that come, go or change are not movement (without_text below).
+
 Every turn is in the log: when it was noticed, by what, and when detection went on.
 
 anycam_motion.py and anycam_ai.py import this file, so it must not import them.
@@ -36,7 +39,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 import anycam_zones
 from anycam_probe import _onvif_envelope, _onvif_media_url
@@ -73,6 +76,21 @@ PARTS_MIN = 8             # ... at least so many ...
 PARTS_SHARE = 0.6         # ... and this share of them fits clearly better shifted ...
 PARTS_BETTER = 0.8        # ... to under this much of the difference
 
+# on-screen text (5.0.0-rc17), in the pixels of the live frames
+FULL = (960, 480)
+TEXT_KEEP_S = 1.6         # the frames kept: movement is judged against a picture about a second old
+TEXT_CELL = 14            # of 255: a cell changed between two frames
+TEXT_WHITE = 200          # letters are at least this bright
+TEXT_JUMP = 60            # a pixel of a letter changes by more than this ...
+TEXT_SHARE = 0.85         # ... and this share of what changed is letters and their edges
+TEXT_HIGH = 48            # a line of text is at most this high
+TEXT_STROKE = 14          # a stroke is at most this wide, ...
+TEXT_GAP = 24             # ... the next one at most this far away, ...
+TEXT_STROKES = 4          # ... at least so many stand side by side ...
+TEXT_ROWS = 4             # ... in at least so many rows of pixels
+TEXT_TIMES = 3            # what changes more often within those frames is no text
+TEXT_SIDE = 48            # one figure of a clock changes: its neighbours are looked at as well
+
 LEARN_AGAIN_S = 3600.0    # a camera that did not answer what it can report is asked again after this
 SAYS = {"position": "its reported position changed", "status": "the camera says it is moving",
         "picture": "the picture shifted"}
@@ -104,7 +122,7 @@ def set_on(camera_id: str, turns: bool) -> None:
 def _state(camera_id: str) -> dict:
     if camera_id not in _STATE:
         _STATE[camera_id] = {"turn": None, "count": 0, "pics": collections.deque(), "looked": 0.0,
-                             "how": None, "problem": None, "position": None, "said": None, "doubt": False}
+                             "full": collections.deque(), "how": None, "problem": None, "position": None, "said": None, "doubt": False}
     return _STATE[camera_id]
 
 
@@ -138,6 +156,7 @@ def turning(camera_id: str, now: float | None = None) -> bool:
         return True
     st["turn"] = None
     st["pics"].clear()                         # the next comparison is with the new view
+    st["full"].clear()
     signs = ", ".join(f"{by} +{at - turn['from']:.1f} s" for by, at in turn["signs"].items())
     log.info(f"PTZ [{camera_id}]: still again, detection starts at {_clock_text()}. It turned for "
              f"{turn['last'] - turn['from']:.1f} s; signs: {signs}; last one: {turn['ends_by']}, "
@@ -202,6 +221,10 @@ def shifted(old: tuple, new: tuple) -> bool:
 def picture(camera_id: str, now: float, grey: Image.Image) -> None:
     """A newer picture of the camera, in grey: does it show a turn?"""
     st = _state(camera_id)
+    if grey.size == FULL:                      # 5.0.0-rc17: for without_text
+        while st["full"] and now - st["full"][0][0] > TEXT_KEEP_S:
+            st["full"].popleft()
+        st["full"].append((now, grey, grey.resize(CELLS, Image.Resampling.BOX)))
     if now - st["looked"] < LOOK_S - 0.01:
         return
     st["looked"], pics = now, st["pics"]
@@ -236,6 +259,107 @@ def stream_ended(camera_id: str) -> None:
     st = _STATE.get(camera_id)
     if st:
         st["pics"].clear()
+        st["full"].clear()
+
+
+# ── on-screen text ───────────────────────────────────────────────────────────
+def _changed(old: Image.Image, new: Image.Image) -> set[int]:
+    """The cells that differ between two small pictures."""
+    marks = ImageChops.difference(old, new).point([int(v > TEXT_CELL) for v in range(256)]).tobytes()
+    return {i for i, m in enumerate(marks) if m}
+
+
+def _lines(cells: set[int]) -> list[set[int]]:
+    """Changed cells in groups; the letters of a line stay together."""
+    w, left, out = CELLS[0], set(cells), []
+    while left:
+        todo, group = [left.pop()], set()
+        while todo:
+            i = todo.pop()
+            group.add(i)
+            for dy in (-1, 0, 1):
+                for dx in range(-3, 4):
+                    n = i + dy * w + dx
+                    if n in left and 0 <= i % w + dx < w:
+                        left.discard(n)
+                        todo.append(n)
+        out.append(group)
+    return out
+
+
+def _strokes(row: bytes) -> int:
+    """The most bright strokes that stand close side by side in a row of pixels."""
+    best = count = 0
+    start, end = None, None                    # of the current stroke; the end of the one before
+    for x, v in enumerate(row + b"\0"):
+        if v:
+            start = x if start is None else start
+        elif start is not None:
+            if x - start > TEXT_STROKE:
+                count, end = 0, None
+            else:
+                count = count + 1 if end is not None and start - end <= TEXT_GAP else 1
+                end, best = x, max(best, count)
+            start = None
+    return best
+
+
+def _is_text(old: Image.Image, new: Image.Image, cells: set[int]) -> bool:
+    """Did letters come, go or change in these cells, and nothing else?"""
+    w, sx, sy = CELLS[0], FULL[0] / CELLS[0], FULL[1] / CELLS[1]
+    xs, ys = [i % w for i in cells], [i // w for i in cells]
+    x1, x2 = int(min(xs) * sx), int((max(xs) + 1) * sx)
+    y1, y2 = int(min(ys) * sy), int((max(ys) + 1) * sy + .99)
+    if y2 - y1 > TEXT_HIGH:
+        return False
+    place = (max(0, x1 - TEXT_SIDE), y1, min(FULL[0], x2 + TEXT_SIDE), min(FULL[1], y2))
+    a, b = old.crop(place), new.crop(place)
+    inner = (x1 - place[0], 0, x2 - place[0], a.height)
+    white = [255 * (v >= TEXT_WHITE) for v in range(256)]
+    white_a, white_b = a.point(white), b.point(white)
+    jumped_here = ImageChops.difference(a, b).point([255 * (v > TEXT_JUMP) for v in range(256)]).crop(inner)
+    many = jumped_here.histogram()[255]
+    if not many:
+        return False
+    letters = ImageChops.difference(white_a, white_b).filter(ImageFilter.MaxFilter(5)).crop(inner)
+    if ImageChops.darker(jumped_here, letters).histogram()[255] < TEXT_SHARE * many:
+        return False
+    for pic in (white_a, white_b):
+        data, width = pic.tobytes(), pic.width
+        if sum(_strokes(data[k:k + width]) >= TEXT_STROKES for k in range(0, len(data), width)) >= TEXT_ROWS:
+            return True
+    return False
+
+
+def without_text(camera_id: str, cells: set[int]) -> set[int]:
+    """5.0.0-rc17: of these cells that changed within about a second, those where more than on-screen text did.
+
+    Letters change all at once and stand still before and after. A cell where anything else
+    changed as well stays, so somebody behind or beside the text is found as before.
+    """
+    full = list((_STATE.get(camera_id) or {}).get("full") or ())
+    text, other = collections.Counter(), set()
+    for (_t, old, old_small), (_u, new, new_small) in zip(full, full[1:]):
+        for group in _lines(_changed(old_small, new_small) & cells):
+            if _is_text(old, new, group):
+                text.update(group)
+            else:
+                other |= group
+    return cells - ({i for i, n in text.items() if n <= TEXT_TIMES} - other)
+
+
+def only_text(camera_id: str) -> bool:
+    """5.0.0-rc17: is on-screen text all that changed within the last second?"""
+    full = (_STATE.get(camera_id) or {}).get("full")
+    if not full:
+        return False
+    now = full[-1][0]
+    old = next((f for f in reversed(full) if now - f[0] >= 0.98), full[0])
+    cells = _changed(old[2], full[-1][2])
+    if not cells or len(cells) > 0.25 * CELLS[0] * CELLS[1]:
+        return False
+    left = without_text(camera_id, cells)
+    return len(left) < len(cells) and not any(len(g) > 1 for g in _lines(left))
 
 
 # ── what the camera says ─────────────────────────────────────────────────────
@@ -329,15 +453,18 @@ class Camera:
         self.base, self.media = f"{media.scheme}://{media.netloc}", media.path
         self.ip, self.login = camera.get("ip", ""), login
         self.hikvision = "hikvision" in (camera.get("manufacturer") or "").lower()
-        # the password itself is never sent: only answers to the camera's challenge
-        digest = (aiohttp.DigestAuthMiddleware(*login),) if login[0] else ()
-        self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=ASK_TIMEOUT_S), middlewares=digest,
-                                          headers={"User-Agent": f"AnyCam/{CURRENT_VERSION}"})
+        self.http = self._session()
         self.token: str | None = None          # the ONVIF profile that is asked about
         self.path = "/onvif/PTZ"
         self.signed = False                    # the login goes into the message: no HTTP challenge came
         self.ahead = 0.0                       # the camera's clock against this one, in seconds
         self.isapi: str | None = None
+
+    def _session(self) -> aiohttp.ClientSession:
+        """The password itself is never sent: only answers to the camera's challenge."""
+        digest = (aiohttp.DigestAuthMiddleware(*self.login),) if self.login[0] else ()
+        return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=ASK_TIMEOUT_S), middlewares=digest,
+                                     headers={"User-Agent": f"AnyCam/{CURRENT_VERSION}"})
 
     async def close(self) -> None:
         await self.http.close()
@@ -395,10 +522,18 @@ class Camera:
             raise Refused("ONVIF names no profile")
         self.token = best.get("token").replace("&", "&amp;").replace("<", "&lt;")
 
+    @staticmethod
+    def _encrypted(url: str) -> str:
+        return "https" + url[4:]
+
     async def _isapi(self) -> tuple:
         async with self.http.get(self.isapi, allow_redirects=False, ssl=False) as r:
             if r.status in (301, 302, 307, 308) and self.isapi.startswith("http:"):
-                self.isapi = "https" + self.isapi[4:]        # the same address, encrypted
+                self.isapi = self._encrypted(self.isapi)     # the same address
+                # 5.0.0-rc17: aiohttp gives the login only to the first address a session asked,
+                # and http and https count as two. The old session got HTTP 401 without ever using it.
+                await self.http.close()
+                self.http = self._session()
                 return await self._isapi()
             if r.status != 200:
                 raise Refused(f"ISAPI refused it (HTTP {r.status})")

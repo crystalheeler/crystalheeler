@@ -1,3 +1,12 @@
+## 5.0.0-rc17
+
+Fixes for cameras that turn, from the first evening with one.
+
+### Fixed
+
+- **Cameras that turn: on-screen text is no longer taken for movement.** The name of a view that comes or goes after a turn, and the running clock, no longer start the check for movement. Only on cameras with "This camera turns" on. The video, the picture and the text itself are unchanged, and movement behind or beside the text still counts.
+- **Cameras that turn: the camera's own reports now work on Hikvision cameras that send AnyCam on to their encrypted address.** In 5.0.0-rc16 the login was never sent there, so the camera answered "HTTP 401" and only its picture was watched. With its position, small turns are noticed too.
+
 ## 5.0.0-rc16
 
 Cameras that turn, a light for the full connection to each camera, and a warning when a stream is stuck.
