@@ -907,7 +907,7 @@ def _check_build_inputs() -> bool:
     # AnyCam checks the SHA-256 on the device; PyPI and GitHub list theirs here.
     import anycam_ai_setup as _ai
     from urllib.parse import urlsplit as _split
-    gets = [g for libs in _ai.LIBS.values() for g in libs] + [m["get"] for m in _ai.MODELS.values()]
+    gets = [g for libs in _ai.LIBS.values() for g in libs] + [m["get"] for m in _ai.MODELS.values() if m["get"]]
     known = {}
     for pkg, version in re.findall(r"(ncnn|numpy)-([\d.]+\d)", _ai.LIB_VERSION):
         for u in _json.loads(_get(f"https://pypi.org/pypi/{pkg}/{version}/json"))["urls"]:

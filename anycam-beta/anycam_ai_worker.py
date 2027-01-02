@@ -7,14 +7,14 @@ recording and live view get the processor first.
 
     python3 anycam_ai_worker.py KIND MODEL WIDTH HEIGHT THREADS
 
-KIND is "nanodet" or "yolox"; MODEL.param and MODEL.bin are its files; width and
+KIND is "nanodet", "libreyolo" or "yolox"; MODEL.param and MODEL.bin are its files; width and
 height, multiples of 32, are the size the model works at. Out first: {"ready":
 true}. In, for each look: a JSON line {"w", "h", "view": [x1, y1, x2, y2]} and the
 whole frame as raw yuv420p, w and h even, the view in shares of it. Out: a JSON
 line {"found": [[class, score, x1, y1, x2, y2], ...], "ms": n}, the boxes in shares
 of the VIEW, or {"error": "..."}. No AnyCam imports.
 
-Both models know the 80 COCO classes. NanoDet-Plus and YOLOX: Apache-2.0.
+All models know the 80 COCO classes. NanoDet-Plus, LibreYOLO26 and YOLOX: Apache-2.0.
 """
 import json
 import os
@@ -136,6 +136,13 @@ class Model:
             sides = (sides / sides.sum(-1, keepdims=True) * np.arange(BINS)).sum(-1) * self.steps[ok]
             return np.concatenate([self.spots[ok] - sides[:, :2], self.spots[ok] + sides[:, 2:]], 1)
         return pick(boxes, out[:, :80], self.inner, self.top)
+
+    def libreyolo(self, picture: "np.ndarray") -> list[list]:
+        """5.0.0-rc18: red, green, blue from 0 to 1 in; a box in pixels and 80 scores for each place out."""
+        x = np.ascontiguousarray(picture[:, :, ::-1].transpose(2, 0, 1), np.float32) / 255
+        # clone: ncnn does not keep numpy's memory alive until the answer is read
+        out = self._run("data", self.lib.Mat(x).clone(), "output")
+        return pick(lambda ok: out[ok, :4], out[:, 4:], self.inner, self.top)
 
     def yolox(self, picture: "np.ndarray") -> list[list]:
         whole = np.full((self.h, self.w, 3), PAD, np.uint8)

@@ -5,9 +5,13 @@ What AnyCam downloads when the AI is turned on, and its licences.
   NanoDet-Plus-m 416      Apache License 2.0.   https://github.com/RangiLyu/nanodet
   YOLOX-Tiny              Apache License 2.0.   https://github.com/Megvii-BaseDetection/YOLOX
                           Converted to ncnn by AnyCam from the official weights.
+  LibreYOLO26n            Apache License 2.0.   https://huggingface.co/LibreYOLO/LibreYOLO26n
+                          Converted to ncnn by AnyCam from the official weights, at 320x192.
+                          Its notice is at the end of this file.
 
 ==============================================================================
-NanoDet and YOLOX. YOLOX: Copyright (c) 2021-2022 Megvii Inc. All rights reserved.
+NanoDet, YOLOX and LibreYOLO26n. YOLOX: Copyright (c) 2021-2022 Megvii Inc. All rights reserved.
+LibreYOLO26n: Copyright (c) 2026 Xuban Ceccon.
 ==============================================================================
  Copyright 2020-2021 RangiLyu. All rights reserved.
 
@@ -302,3 +306,35 @@ Redistributions in binary form must reproduce the above copyright notice, this l
 Neither the name of [copyright holder] nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==============================================================================
+LibreYOLO26n: NOTICE
+==============================================================================
+LibreYOLO26n
+Copyright (c) 2026 Xuban Ceccon
+
+These weights are trained by the LibreYOLO project. They build on the work below.
+
+D-FINE
+  https://github.com/Peterande/D-FINE
+  Copyright (c) 2024 The D-FINE Authors. Apache License, Version 2.0.
+  Used: the HGNetv2 backbone weights of dfine_s_obj365.pth, as initialization.
+  Changes: backbone adapted to LibreYOLO26 and trained further.
+
+PaddleClas
+  https://github.com/PaddlePaddle/PaddleClas
+  Copyright (c) PaddlePaddle Authors. Apache License, Version 2.0.
+  The original authors of HGNetv2 and its ImageNet weights, which D-FINE started from.
+
+timm
+  https://github.com/huggingface/pytorch-image-models
+  Copyright Ross Wightman. Apache License, Version 2.0.
+  The PyTorch version of HGNetv2 that our code loads.
+
+Objects365 v2
+  https://www.objects365.org
+  Annotations: Objects365 Consortium, CC BY 4.0. Images: their respective Flickr authors.
+
+COCO 2017
+  https://cocodataset.org
+  Annotations: COCO Consortium, CC BY 4.0. Images: their respective Flickr authors.

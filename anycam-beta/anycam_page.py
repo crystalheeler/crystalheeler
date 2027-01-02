@@ -896,7 +896,7 @@ header h1{{cursor:pointer}}
     <div class="ai-head">Objects</div>
     <div id="ai-objects" class="ai-table"></div>
     <div class="cs-help">Confidence: how sure the AI must be at least once before it counts. Lower finds more
-      and makes more mistakes.<br>Alert: a Home Assistant notification when the AI recognizes one, once per
+      and makes more mistakes. Each model keeps its own.<br>Alert: a Home Assistant notification when the AI recognizes one, once per
       event, on every camera with motion detection. Only recorded types can alert.</div>
     <label class="cs-check"><input type="checkbox" id="ai-push" onchange="aiSet({alert_push: this.checked})"> Also send alerts to phones</label>
     <div class="cs-help">Every phone and tablet with the Home Assistant app.</div>

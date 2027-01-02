@@ -1,3 +1,20 @@
+## 5.0.0-rc18
+
+More AI models to choose from, and each keeps its own confidence settings.
+
+### Added
+
+- **LibreYOLO26 Nano in the AI's Model menu.** A newer model than NanoDet, about as large a picture as NanoDet 320 (320x192). The download is about 6 MB, more if it is the first model. Nothing changes until you choose it: the model you use now stays chosen.
+- **Your own trained models.** AnyCam can run a NanoDet or LibreYOLO26 Nano trained on your own recordings. Put its two files into the folder `ai-models` in the add-on's own configuration folder: `nanodet-trained-custom.param` and `.bin`, or `libreyolo-trained-custom.param` and `.bin`. Only then does the menu show it, as "NanoDet-trained-custom" or "LibreYOLO-trained-custom". The files survive updates and are never uploaded with recordings. AnyCam contains no trained models. After replacing the files, restart AnyCam.
+
+### Changed
+
+- **Each model keeps its own confidence settings.** The sliders work as before, but the same percentage means something else in each model, so moving one now only changes the model in use. Choose another model and its own positions come back. At the update every model starts with the positions you have now, with two exceptions: a trained NanoDet starts at 50% for Person and Vehicle, a trained LibreYOLO26 Nano at 65%.
+
+### Known issues
+
+- LibreYOLO26 Nano's speed on a Raspberry Pi has not been measured. If it is too slow, the AI checks fewer frames and says so.
+
 ## 5.0.0-rc17
 
 Fixes for cameras that turn, from the first evening with one.

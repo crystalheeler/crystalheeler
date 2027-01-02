@@ -1386,7 +1386,8 @@ def ai_state() -> dict:
     if setup.on() and not ai_ready():
         problem = next((x.problem for x in _SCANNERS if x.problem), "starting")
     return {**s, "models": [{"id": k, "name": m["name"], "note": m["note"], "installed": setup.installed(k),
-                             "mb": setup.download_mb(k)} for k, m in setup.MODELS.items()],
+                             "mb": setup.download_mb(k)} for k, m in setup.MODELS.items() if setup.offered(k)],
+            "own_missing": bool(s["enabled"]) and setup.own_missing(s["model"]),
             "missing": setup.missing(), "missing_mb": setup.download_mb(s["model"]) if s["enabled"] else 0,
             "download": dict(setup.DOWNLOAD), "cameras": cameras, "problem": problem,
             "overloaded": bool(s["enabled"] and _LOAD["over"]), "files_waiting": sum(len(w["files"]) for w in _FILES)}
@@ -1404,6 +1405,9 @@ async def api_ai(request: web.Request) -> web.Response:
         change = setup.clean(data)
         want = {**setup.SETTINGS, **change}
         asked = data.get("download") is True or "enabled" in change or "model" in change
+        if asked and want["enabled"] and setup.own_missing(want["model"]):
+            name = setup.MODELS[want["model"]]["name"]
+            return web.json_response({"error": f"the files of {name} are not in the add-on's ai-models folder"}, status=400)
         if asked and want["enabled"] and not setup.installed(want["model"]):
             if data.get("download") is not True:
                 return web.json_response({"error": "download needed", "need_download": True,

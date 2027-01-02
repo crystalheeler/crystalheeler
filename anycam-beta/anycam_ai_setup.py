@@ -9,8 +9,10 @@ without the internet. Everything is kept in /data/ai:
     <model>.param/.bin  the models
 
 Every file comes from a fixed address and is checked against the SHA-256 written
-here before it is used, so nothing else can get in. The settings are in
-/data/ai.json. No model, no AI: the motion engine then does everything itself.
+here before it is used, so nothing else can get in. A model the user trained is not
+downloaded: its two files are put into OWN_DIR by hand, and only then is it in the
+menu (5.0.0-rc18). The settings are in /data/ai.json. No model, no AI: the motion
+engine then does everything itself.
 """
 import asyncio
 import functools
@@ -36,6 +38,11 @@ NEEDS = ('DATA_DIR',)
 KINDS = ("animal", "carried", "electronics", "person", "sports", "vehicle")      # as in file names
 # CrystalHeeler, 2026-12-30: how sure the AI must be of each kind at least once, in percent
 CONFIDENCE = {"animal": 20, "carried": 50, "electronics": 50, "person": 35, "sports": 20, "vehicle": 35}
+# 5.0.0-rc18 (CrystalHeeler, 2027-01-02): the same percentage means something else in each
+# model, so each keeps its own set. Where a model starts when it has none yet; the other
+# kinds start at what is set now
+CONFIDENCE_START = {"nanodet-trained-custom": {"person": 50, "vehicle": 50},
+                    "libreyolo-trained-custom": {"person": 65, "vehicle": 65}}
 CONFIDENCE_RANGE = (20, 90)          # the models' finds under 20% never reach AnyCam
 DEFAULTS = {"enabled": False, "model": "nanodet-320", "objects": ["animal", "person", "vehicle"],
             "save_raw": True, "boxes": False, "small_motion": True, "confidence": CONFIDENCE,
@@ -65,10 +72,27 @@ _NANODET = ("https://github.com/RangiLyu/nanodet/releases/download/v1.0.0-alpha-
             "16696bb22b77f04d2e098ec1c2ac079d10e7ea94e2c1e0228934345a1bc429e1", 2218050)
 _YOLOX = ("https://github.com/crystalheeler/anycam/releases/download/model-yolox-tiny/yolox_tiny_ncnn.zip",
           "4b7c63a2ba2e20e16b9f9eb150ef2e855d4881fac1af862f254612b8486af880", 9417061)
-# size: what the model works at. processes x threads: what was fastest on a Pi 4
+_LIBRE = ("https://github.com/crystalheeler/anycam/releases/download/model-libreyolo26n/libreyolo26n_ncnn.zip",
+          "90b77f420a557fa5d4b510f3da4aebd8808f18ea7f24dde1e57926e0f25c8459", 6343905)
+# Models the user trained: <file>.param and <file>.bin, in the add-on's own config folder.
+# It survives updates, and no recording upload reads it.
+OWN_DIR = Path(os.environ.get("ANYCAM_MODEL_DIR", "/config/ai-models"))
+# size: what the model works at. processes x threads: what was fastest on a Pi 4 (LibreYOLO26:
+# as NanoDet, not measured). get None: the user's own, from OWN_DIR
 MODELS = {
     "nanodet-320": {"name": "NanoDet 320", "note": "Fastest. Recommended.", "file": "nanodet",
                     "kind": "nanodet", "size": (320, 192), "processes": 3, "threads": 1, "get": _NANODET},
+    "nanodet-trained-custom": {"name": "NanoDet-trained-custom", "note": "NanoDet 320, trained on your own recordings.",
+                            "file": "nanodet-trained-custom", "kind": "nanodet", "size": (320, 192), "processes": 3,
+                            "threads": 1, "get": None},
+    "libreyolo26n": {"name": "LibreYOLO26 Nano", "note": "A newer model. Its speed on a Raspberry Pi is not measured yet.",
+                     "file": "libreyolo26n", "kind": "libreyolo", "size": (320, 192), "processes": 3, "threads": 1,
+                     "get": _LIBRE},
+    "libreyolo-trained-custom": {"name": "LibreYOLO-trained-custom",
+                             "note": "LibreYOLO26 Nano, trained on your own recordings. Its speed on a Raspberry Pi "
+                                     "is not measured yet.",
+                             "file": "libreyolo-trained-custom", "kind": "libreyolo", "size": (320, 192), "processes": 3,
+                             "threads": 1, "get": None},
     "nanodet-416": {"name": "NanoDet 416", "note": "The same model at a higher resolution. Slower.",
                     "file": "nanodet", "kind": "nanodet", "size": (416, 224), "processes": 3, "threads": 1,
                     "get": _NANODET},
@@ -98,16 +122,29 @@ def _libs() -> list[tuple]:
 
 def model_path(model: str) -> Path:
     """The model's files without their ending."""
-    return ai_dir() / MODELS[model]["file"]
+    return (ai_dir() if MODELS[model]["get"] else OWN_DIR) / MODELS[model]["file"]
+
+
+def offered(model: str) -> bool:
+    """Is it in the menu? One of the user's own only while its files are there, or while it is chosen."""
+    path = model_path(model)
+    return bool(MODELS[model]["get"] or model == SETTINGS["model"]
+                or (path.with_suffix(".param").exists() and path.with_suffix(".bin").exists()))
+
+
+def own_missing(model: str) -> bool:
+    """One of the user's own models whose files are not there: no download can bring them."""
+    path = model_path(model)
+    return not MODELS[model]["get"] and not (path.with_suffix(".param").exists() and path.with_suffix(".bin").exists())
 
 
 def installed(model: str) -> bool:
     """Is everything this model needs here?"""
-    return all(map(os.path.exists, _needed(ai_dir(), model)))
+    return all(map(os.path.exists, _needed(ai_dir(), OWN_DIR, model)))
 
 
 @functools.lru_cache(maxsize=16)
-def _needed(folder: Path, model: str) -> tuple[str, ...]:
+def _needed(folder: Path, own: Path, model: str) -> tuple[str, ...]:
     """The files themselves are looked for every time; this only keeps their names (asked 100 times a second)."""
     path = model_path(model)
     return str(lib_dir() / "complete"), str(path.with_suffix(".param")), str(path.with_suffix(".bin"))
@@ -119,7 +156,7 @@ def _missing(model: str) -> list[tuple]:
     if not (lib_dir() / "complete").exists():
         out += [(*lib, "lib") for lib in _libs()]
     path = model_path(model)
-    if not (path.with_suffix(".param").exists() and path.with_suffix(".bin").exists()):
+    if MODELS[model]["get"] and not (path.with_suffix(".param").exists() and path.with_suffix(".bin").exists()):
         out.append((*MODELS[model]["get"], "model"))
     return out
 
@@ -155,11 +192,33 @@ def clean(data: dict) -> dict:
         if isinstance(data.get(name), list):
             out[name] = [k for k in KINDS if k in data[name]]
     if isinstance(data.get("confidence"), dict):
-        least, most = CONFIDENCE_RANGE
-        out["confidence"] = {**SETTINGS["confidence"], **{
-            k: v for k, v in data["confidence"].items()
-            if k in KINDS and isinstance(v, int) and not isinstance(v, bool) and least <= v <= most}}
+        out["confidence"] = {**SETTINGS["confidence"], **_percents(data["confidence"])}
     return out
+
+
+def _percents(data: object) -> dict[str, int]:
+    """The valid confidences in data."""
+    least, most = CONFIDENCE_RANGE
+    return {k: v for k, v in data.items() if k in KINDS and isinstance(v, int) and not isinstance(v, bool)
+            and least <= v <= most} if isinstance(data, dict) else {}
+
+
+def _sets(stored: object, now: dict) -> dict[str, dict[str, int]]:
+    """Each model's own confidences. One without a set gets what is set now, and its own start values.
+
+    Up to 5.0.0-rc17 there was one set for all models: that is what "now" is then.
+    """
+    stored = stored if isinstance(stored, dict) else {}
+    return {m: {**now, **(_percents(stored[m]) if isinstance(stored.get(m), dict) else CONFIDENCE_START.get(m, {}))}
+            for m in MODELS}
+
+
+def _apply(change: dict) -> None:
+    """Take over a change. Another model brings its own confidences; changed ones are kept for that model."""
+    SETTINGS.update({k: v for k, v in clean(change).items() if k != "confidence"})
+    own = SETTINGS["confidences"][SETTINGS["model"]]
+    own.update(_percents(change.get("confidence")))
+    SETTINGS["confidence"] = dict(own)
 
 
 def start_scores() -> dict[str, float]:
@@ -175,14 +234,17 @@ def alert_kinds() -> list[str]:
 def load() -> None:
     """Read the settings (start-up)."""
     data = read_store(_file())
+    data = data if isinstance(data, dict) else {}
     SETTINGS.clear()
     SETTINGS.update(DEFAULTS)
-    SETTINGS.update(clean(data) if isinstance(data, dict) else {})
+    SETTINGS.update(clean(data))
+    SETTINGS["confidences"] = _sets(data.get("confidences"), SETTINGS["confidence"])
+    SETTINGS["confidence"] = dict(SETTINGS["confidences"][SETTINGS["model"]])
 
 
 def save(change: dict) -> None:
     """Change settings and store them. Blocking (a small file)."""
-    SETTINGS.update(clean(change))
+    _apply(change)
     DATA_DIR.mkdir(exist_ok=True)
     write_store(_file(), json.dumps(SETTINGS))
 

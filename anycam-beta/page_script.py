@@ -4222,8 +4222,11 @@ function _aiRender() {
   by('ai-over-bar').style.display = d.overloaded ? 'block' : 'none';
   by('ai-miss-bar').style.display = d.missing ? 'block' : 'none';
   if (d.missing) {
+    by('ai-miss-btn').style.display = d.own_missing ? 'none' : '';
     by('ai-miss-text').textContent = "The AI's files are missing, so the AI is not running. Motion detection records "
-      + 'everything until they are back. The download is about ' + d.missing_mb + ' MB.'
+      + 'everything until they are back. ' + (d.own_missing
+        ? "This model is your own: put its two files into the add-on's ai-models folder, or choose another model."
+        : 'The download is about ' + d.missing_mb + ' MB.')
       + (d.download.state === 'error' ? ' The last try failed: ' + d.download.error : '');
   }
   if (!_aiOpen()) return;
@@ -4232,7 +4235,9 @@ function _aiRender() {
   by('ai-on').checked = d.enabled || loading || !!_aiAsk;
   by('ai-on').disabled = loading || !!_aiAsk;
   const sel = by('ai-model');
-  if (sel.options.length !== d.models.length) {
+  const ids = d.models.map(m => m.id).join();
+  if (sel.dataset.ids !== ids) {
+    sel.dataset.ids = ids;
     sel.innerHTML = d.models.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>').join('');
   }
   if (document.activeElement !== sel || loading || _aiAsk) sel.value = model;
@@ -4262,6 +4267,7 @@ function _aiRender() {
     by('ai-obj-' + id).checked = on;
     by('ai-alert-' + id).checked = on && d.alerts.includes(id);
     by('ai-alert-' + id).disabled = !on;
+    slider.disabled = loading || !!_aiAsk;       // 5.0.0-rc18: they belong to the model in use, not the one asked for
     if (_aiSliding !== slider.id) {              // not while it is dragged
       slider.value = d.confidence[id];
       by('ai-pct-' + id).textContent = d.confidence[id] + '%';
